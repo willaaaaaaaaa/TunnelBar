@@ -1,0 +1,26 @@
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# Build and release artifacts
+dist/
+*.app
+*.zip
+*.sha256
+
+# Xcode
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+
+# Editors
+.vscode/
+
+# Agent local overrides and scratch
+AGENTS.override.md
+CLAUDE.local.md
+.scratch/
+
+# macOS
+.DS_Store

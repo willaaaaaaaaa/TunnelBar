@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - macos-15
+          - macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run unit tests
+        run: swift test
+      - name: Build and verify Universal app bundle
+        if: matrix.runner == 'macos-15'
+        run: |
+          ./scripts/build_app.sh --universal
+          ./scripts/render_homebrew_cask.sh --version 1.0.0 --sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef >/dev/null

@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a reproducible bug in TunnelBar
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: Remove private hostnames, IP addresses, usernames, keys, and credentials before submitting. For security issues, use Private Vulnerability Reporting instead.
+  - type: input
+    id: version
+    attributes:
+      label: TunnelBar version or commit SHA
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: macOS version and CPU architecture
+      placeholder: macOS 15.2 (arm64)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: 1. Configure a tunnel...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs observed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized SSH stderr logs (optional)
+      render: text
