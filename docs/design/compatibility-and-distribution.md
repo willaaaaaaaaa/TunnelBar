@@ -7,7 +7,7 @@ This document owns the macOS platform baseline, local and CI build verification 
 | Category | Status |
 | --- | --- |
 | Build target | macOS 14.0 (Sonoma) or later; Universal binary (`arm64` and `x86_64`); zero external Swift package dependencies. |
-| Tested locally | Apple silicon (`arm64`), macOS 27.3 (Build 26C62), Swift 6.4.4 / Xcode.app. Ran 77 offline XCTests, Universal bundle build, `codesign --verify --strict`, `lipo`, and `xcrun vtool` checks. |
+| Tested locally | Apple silicon (`arm64`), macOS 27.3 (Build 26C62), Swift 6.4.4 / Xcode.app. Ran 102 offline XCTests across 12 suites, Universal bundle build, `codesign --verify --strict`, `lipo`, `xcrun vtool`, Homebrew Cask `ruby -c`, and Agent Skill checks. |
 | Automated CI | Defined in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) for `macos-15` (Apple silicon) and `macos-26-intel` (Intel); executes after first push to GitHub. |
 | Open runtime checks | Interactive GUI use on an Intel Mac and on macOS 14 / 15; community reports via GitHub Issues are welcome. |
 
@@ -68,7 +68,7 @@ shasum -a 256 -c TunnelBar-<version>-universal-macos.zip.sha256
 
 ## Homebrew Cask distribution
 
-Because TunnelBar distributes a macOS `.app` bundle rather than a standalone CLI binary, Homebrew installs it as a **Cask** (`brew install --cask ...`), not a Formula.
+Because TunnelBar distributes a macOS `.app` bundle rather than a standalone CLI binary, Homebrew installs it as a **Cask** (`brew install --cask ...`), not a Formula. The rendered Cask also declares `binary "#{appdir}/TunnelBar.app/Contents/MacOS/TunnelBar", target: "tunnelbar"` so installing via Homebrew exposes the `tunnelbar` CLI on `PATH` automatically without adding a separate Formula or Dock icon flash.
 
 ### Artifact hosting
 

@@ -87,6 +87,7 @@ cask "tunnelbar" do
   depends_on macos: :sonoma
 
   app "TunnelBar.app"
+  binary "#{appdir}/TunnelBar.app/Contents/MacOS/TunnelBar", target: "tunnelbar"
 
   zap trash: [
     "~/.tunnelbar",

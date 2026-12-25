@@ -1,0 +1,16 @@
+{
+  "role": "trigger-eval",
+  "skill": "tunnelbar",
+  "positive": [
+    "Check which TunnelBar SSH tunnels are configured and bring up staging-db before running the migration query.",
+    "Connect the staging tunnel group in TunnelBar and wait until the local ports are listening.",
+    "Check why my TunnelBar analytics tunnel failed to bind its local port using the tunnelbar CLI.",
+    "Disconnect the temporary TunnelBar SOCKS5 proxy now that the fetch finished."
+  ],
+  "negative": [
+    "Edit ~/.ssh/config to add a new ProxyJump bastion host and test raw ssh login.",
+    "Add a new tunnel rule to ~/.tunnelbar/config.json with a hardcoded password.",
+    "Configure macOS System Settings global HTTP and SOCKS proxy for Wi-Fi.",
+    "Generate a new Ed25519 SSH key pair and add it to GitHub."
+  ]
+}

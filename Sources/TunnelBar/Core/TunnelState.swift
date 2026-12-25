@@ -310,6 +310,7 @@ final class TunnelItem: Identifiable {
     nonisolated let id: UUID
     var config: TunnelConfig
     private(set) var state: TunnelRuntimeState = .disconnected
+    private(set) var stateTransitionCount: UInt64 = 0
     private(set) var warning: TunnelWarning?
     private(set) var linkQuality: TunnelLinkQualitySnapshot?
     private(set) var lastConnectedAt: Date?
@@ -338,6 +339,7 @@ final class TunnelItem: Identifiable {
 
     func setState(_ newState: TunnelRuntimeState) {
         if state != newState { state = newState }
+        stateTransitionCount &+= 1
         if !newState.isConnected, linkQuality != nil { linkQuality = nil }
     }
 

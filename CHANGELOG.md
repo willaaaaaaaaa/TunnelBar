@@ -18,11 +18,14 @@ All notable changes to TunnelBar are documented here. This project follows Seman
 - Optional Carbon `RegisterEventHotKey` global popover shortcut (`GlobalHotKeyManager`, `ShortcutRecorderButton` in `GeneralPane`, default unbound, zero Accessibility/Input Monitoring permissions) with notch-aware fallback popover anchoring in `StatusItemController`.
 - Data-driven collapsible group views in `MenuBarPopoverView`, `TunnelsPane`, and `StatusItemController` right-click submenus (flat when no groups are set; collapsed group names persisted in `UserDefaults`), auto-hidden `⌘F` search filter (`> 5` tunnels), single-click port pill copy morph, 1-click **Use :`<freePort>`** conflict recovery, adaptive `-L`/`-D` right-click context menus, and full window-scoped popover keyboard navigation (`↑`/`↓`, `Space`, `Return`/`⌘C`, `⌘O`, `⌘E`, `⌘N`, `⌘F`, `←`/`→`, `Esc`).
 - Unified eyebrow-free Conduit & Telemetry Deck in `TunnelEditView` with vector optical conduit bridges (dashed idle, visible-only handshake pulse, lit Mint-Cyan connected, and hop-specific red/amber fault targeting), flush bottom recessed telemetry band, and tonal recessed `Diagnostics & Logs` with per-line fault tinting.
+- Safe owner-only Unix-socket CLI control plane (`ControlSocketProtocol`, `ControlSocketServer`, `ControlSocketClient`, `ControlCLI`) bound at `0o600` `~/.tunnelbar/control.sock` inside `0o700` `~/.tunnelbar/`, enforcing Darwin `LOCAL_PEERCRED` peer-UID verification and a 16 KiB frame cap with strictly read-and-trigger-only commands (`list`, `status`, `connect [--wait] [--timeout <1-60>]`, `disconnect`, `--version`, `--help`) intercepted in `TunnelBarMain` before `NSApplication` initialization (ignoring Finder `-psn_*` args) and returning structured JSON (`--json`) with zero credential exposure and immediate exit code `2` (`app_not_running`) when TunnelBar is not running.
+- Homebrew Cask `binary "#{appdir}/TunnelBar.app/Contents/MacOS/TunnelBar", target: "tunnelbar"` symlink stanza in `scripts/render_homebrew_cask.sh` so `tunnelbar` is placed on `PATH` automatically.
+- Bundled coding-agent skill package at `skills/tunnelbar/SKILL.md` (with `skills/tunnelbar/evals/trigger_cases.json`) guiding agents through safe discovery, `--wait --json` readiness checks, structured error handling, and temporary tunnel cleanup.
 
 ### Changed
 
 - Updated `AGENTS.md`, `docs/design/architecture.md`, `README.md`, `README.zh-CN.md`, and regenerated `assets/screenshots/*.png` for Schema v3, local `-D` SOCKS5 support, multi-rule forwarding, group batch controls, `SSHConfigImporter`, and the Optical Mint-Cyan tactile UI.
-- Updated `docs/design/compatibility-and-distribution.md` to document automated Stage 1 Homebrew Tap updates and the `--sign-identity` signing hook.
+- Updated `docs/design/compatibility-and-distribution.md` to document automated Stage 1 Homebrew Tap updates, the `--sign-identity` signing hook, and the Homebrew Cask `tunnelbar` CLI binary symlink.
 
 ## [1.0.0] - 2026-12-21
 

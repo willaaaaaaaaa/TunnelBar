@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
     private var statusItemController: StatusItemController?
     private var globalHotKeyManager: GlobalHotKeyManager?
+    private var controlSocketServer: ControlSocketServer?
 
     private var activateObserver: NSObjectProtocol?
     private var localeObserver: NSObjectProtocol?
@@ -71,6 +72,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusItemController = statusController
         self.globalHotKeyManager = hotKeyManager
 
+        let controlServer = ControlSocketServer(store: tunnelStore)
+        do {
+            try controlServer.start()
+            self.controlSocketServer = controlServer
+        } catch {
+            Self.logger.error("Failed to start control socket server: \(error.localizedDescription, privacy: .public)")
+        }
+
         rebuildMainMenu()
         observeLocalization()
         observeGlobalShortcut()
@@ -100,6 +109,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.shortcutRecordingObserver = nil
         }
 
+        controlSocketServer?.stop()
+        controlSocketServer = nil
         globalHotKeyManager?.stop()
         globalHotKeyManager = nil
         workspaceModel?.flushValidIdleDraftsOnClose()

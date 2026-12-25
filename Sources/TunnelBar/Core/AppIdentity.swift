@@ -9,4 +9,14 @@ enum AppIdentity: Sendable {
 
     static let activateExistingNotification = "\(bundleIdentifier).activateExisting"
     static let networkMonitorQueueLabel = "\(bundleIdentifier).network-monitor"
+    static let controlSocketAcceptQueueLabel = "\(bundleIdentifier).control-socket-accept"
+    static let controlSocketIOQueueLabel = "\(bundleIdentifier).control-socket-io"
+
+    static var appVersionString: String {
+        guard Bundle.main.bundleIdentifier == bundleIdentifier,
+              let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        else { return "1.0.0" }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "1.0.0" : trimmed
+    }
 }

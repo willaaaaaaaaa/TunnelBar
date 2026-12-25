@@ -57,7 +57,7 @@ brew install --cask willaaaaaaaaa/tap/tunnelbar
 brew upgrade --cask willaaaaaaaaa/tap/tunnelbar
 ```
 
-The Cask downloads the Universal binary archive from GitHub Releases and verifies its SHA-256 digest. Maintainers render updates with `./scripts/render_homebrew_cask.sh`. See [compatibility and distribution](docs/design/compatibility-and-distribution.md#homebrew-cask-distribution) for tap maintenance and the path to official `Homebrew/homebrew-cask`.
+The Cask downloads the Universal binary archive from GitHub Releases, verifies its SHA-256 digest, and symlinks `tunnelbar` onto your `PATH` automatically. Maintainers render updates with `./scripts/render_homebrew_cask.sh`. See [compatibility and distribution](docs/design/compatibility-and-distribution.md#homebrew-cask-distribution) for tap maintenance and the path to official `Homebrew/homebrew-cask`.
 
 ### Build from source
 
@@ -93,6 +93,7 @@ Run `./scripts/build_app.sh --help` for all build, version, and install flags.
 - **Dual authentication without secret leaks.** Switch per tunnel between **Key Authentication** (`ssh-agent`, `~/.ssh/config`, or explicit identity file with `BatchMode=yes`) and **Password Authentication** (`NumberOfPasswordPrompts=1` + self-executable `SSH_ASKPASS` backed by `0o600` `credentials.json`, failing once on bad credentials instead of triggering `fail2ban` lockouts).
 - **Socket-level readiness & tonal recessed `stderr` diagnostics.** Confirms all listening sockets in a single Darwin `proc_pidfdinfo` pass without sending synthetic TCP probe connections, surfaces live `open failed` remote-target refusal and port-shadowing warnings, and provides a one-click hardened `/usr/bin/ssh` command preview alongside a fault-tinted 64 KiB circular `stderr` log drawer.
 - **Native Settings workspace, instant bilingual UI & update checks.** Native `.preference` toolbar (`Tunnels`, `General`, `About`) with live restart-free switching between English (`en`), Simplified Chinese (`zh-Hans`), and Follow macOS, Launch at Login (`SMAppService`), and opt-in GitHub Releases update checks with one-click Homebrew upgrade command copy.
+- **Safe CLI control & bundled Agent Skill.** Inspect and toggle already-configured tunnels from scripts or coding agents (`tunnelbar list --json`, `tunnelbar status`, `tunnelbar connect <name|--group name|--all> --wait --json`, `tunnelbar disconnect`) over an owner-only `0o600` Unix socket (`~/.tunnelbar/control.sock`) verified via Darwin `LOCAL_PEERCRED`, with zero Dock icon flash and a ready-to-use [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md).
 
 <p align="left">
   <img src="assets/screenshots/settings.png" alt="TunnelBar Settings Tunnels workspace showing grouped sidebar rows, the unified Optical Mint-Cyan Conduit and Telemetry Deck with live RTT sparkline, inline group assignment, and multi-rule local forwarding" width="840" />
@@ -101,6 +102,20 @@ Run `./scripts/build_app.sh --help` for all build, version, and install flags.
 <p align="left">
   <img src="assets/screenshots/diagnostics.png" alt="TunnelBar Settings Tunnels workspace showing Password Authentication, one-click free-port conflict recovery, left-hop red conduit fault targeting, hardened OpenSSH command preview, and the tonal recessed stderr log drawer" width="840" />
 </p>
+
+## CLI & coding agents
+
+Homebrew installs `tunnelbar` onto your `PATH` automatically (or invoke `/Applications/TunnelBar.app/Contents/MacOS/TunnelBar` directly). Commands talk to the running TunnelBar app over `~/.tunnelbar/control.sock` (`0o600`, peer-UID checked) without flashing a Dock icon:
+
+```sh
+tunnelbar list --json
+tunnelbar connect staging-db --wait --timeout 20 --json
+tunnelbar connect --group Staging --wait --json
+tunnelbar status staging-db --json
+tunnelbar disconnect staging-db --json
+```
+
+The CLI is strictly read-and-trigger-only: it can inspect status and connect or disconnect tunnels you already configured, and never exposes saved passwords, SSH key contents, config mutations, or arbitrary `ssh` execution. Coding agents can load [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md) to discover configured endpoints, wait for socket readiness, handle structured `local_port_in_use` / `app_not_running` errors cleanly, and disconnect temporary tunnels when finished.
 
 ## Common scenarios
 
@@ -116,6 +131,7 @@ Run `./scripts/build_app.sh --help` for all build, version, and install flags.
 - **Zero telemetry, zero unasked background traffic.** By default, TunnelBar makes zero background network requests. External packets leave your Mac strictly for `/usr/bin/ssh` tunnels you start, optional ICMP latency probes you enable (`probeConnectionQuality`, default `false`), or GitHub Releases update checks you trigger or opt into (`autoCheckForUpdates`, default `false`).
 - **Isolated `0o600` files & symlink-safe persistence.** Tunnel definitions live in `~/.tunnelbar/config.json` (`0o700` directory, `0o600` atomic `O_EXCL` + `fsync` + `rename` writes preserving dotfile symlinks, one-time v1-to-v2 backup migration, and read-only protection on corrupt or newer-schema JSON). Optional SSH passwords never enter `config.json`, CLI `argv`, or `Process.environment`; they live separately in owner-only `0o600` `O_NOFOLLOW` `~/.tunnelbar/credentials.json` and are scrubbed immediately when a tunnel switches to key auth or is deleted.
 - **Hardened `/usr/bin/ssh` invocation.** Every tunnel launches `/usr/bin/ssh -n -N -L 127.0.0.1:<local>:<remoteBind>:<remote>` with `ClearAllForwardings=no`, `PermitLocalCommand=no`, `ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`, `ForkAfterAuthentication=no`, `RemoteCommand=none`, `RequestTTY=no`, `ExitOnForwardFailure=yes`, and `--` before the target host to block option injection. TunnelBar's early self-executable `SSH_ASKPASS` mode strictly rejects host-key/yes-no prompts so credentials are never echoed to non-password prompts.
+- **Owner-only Unix-socket IPC (`~/.tunnelbar/control.sock`).** The local CLI talks exclusively to an owner-only `0o600` Unix domain socket inside `0o700` `~/.tunnelbar/`, verifying peer effective UID on every connection with Darwin `LOCAL_PEERCRED`, enforcing a 16 KiB frame cap, and exposing strictly read/connect/disconnect operations on already-configured tunnels with zero password or private-key disclosure.
 - **Argv-only orphan reclamation & single-instance lock.** Orphan cleanup parses Darwin `KERN_PROCARGS2` strictly up to `argc` (never inspecting process environment blocks) and verifies `uid`, `ppid == 1`, `/usr/bin/ssh`, and `SetEnv=TUNNELBAR_TUNNEL_ID=<UUID>` before `SIGTERM` and again before `SIGKILL`. An exclusive `O_CLOEXEC | O_NOFOLLOW` `flock` on `~/.tunnelbar/instance.lock` hands duplicate launches back to the running instance cleanly.
 - **macOS permissions (none required).** TunnelBar does not request Accessibility, Input Monitoring, Screen Recording, Full Disk Access, browser cookie/Keychain access, or root helper privileges — even the optional global popover shortcut uses Carbon `RegisterEventHotKey` with zero extra permissions. Enabling **Launch at Login** registers a standard user-level login item via `SMAppService`.
 
@@ -124,7 +140,7 @@ Run `./scripts/build_app.sh --help` for all build, version, and install flags.
 | Category | Status |
 | --- | --- |
 | Build target | macOS 14.0 (Sonoma) or later; Universal binary (`arm64` and `x86_64`); zero external Swift package dependencies. |
-| Tested locally | Apple silicon (`arm64`), macOS 27.3 (Build 26C62), Swift 6.4.4 / Xcode.app (94 offline XCTests across 11 suites, Light/Dark snapshot and contrast verification, Universal bundle build, `codesign --verify --strict`, `lipo`, and `xcrun vtool`). |
+| Tested locally | Apple silicon (`arm64`), macOS 27.3 (Build 26C62), Swift 6.4.4 / Xcode.app (102 offline XCTests across 12 suites, Light/Dark snapshot and contrast verification, Universal bundle build, `codesign --verify --strict`, `lipo`, `xcrun vtool`, Homebrew Cask `ruby -c`, and Agent Skill validation). |
 | Automated CI | GitHub Actions workflow targeting `macos-15` (Apple silicon) and `macos-26-intel` (Intel); runs on push and pull requests once hosted on GitHub. |
 | Open runtime checks | Interactive GUI sessions on Intel Macs and on macOS 14 / 15. Issue reports from those environments are welcome. |
 | Interface | English (default), Simplified Chinese (`zh-Hans`), and Follow macOS. |

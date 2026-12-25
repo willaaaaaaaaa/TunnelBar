@@ -57,7 +57,7 @@ brew install --cask willaaaaaaaaa/tap/tunnelbar
 brew upgrade --cask willaaaaaaaaa/tap/tunnelbar
 ```
 
-Cask 会从 GitHub Releases 下载 Universal 通用归档并校验 SHA-256。维护者可通过 `./scripts/render_homebrew_cask.sh` 更新 Cask 定义；完整流程及进入官方 `Homebrew/homebrew-cask` 的条件见 [兼容性与分发说明](docs/design/compatibility-and-distribution.md#homebrew-cask-distribution)。
+Cask 会从 GitHub Releases 下载 Universal 通用归档、校验 SHA-256，并自动将 `tunnelbar` 命令行软链接至 `PATH`。维护者可通过 `./scripts/render_homebrew_cask.sh` 更新 Cask 定义；完整流程及进入官方 `Homebrew/homebrew-cask` 的条件见 [兼容性与分发说明](docs/design/compatibility-and-distribution.md#homebrew-cask-distribution)。
 
 ### 从源码构建
 
@@ -93,6 +93,7 @@ swift test
 - **零凭据泄露的密钥 / 密码双认证模式。** 单条隧道可自由选择 **密钥认证**（复用 `ssh-agent`、`~/.ssh/config` 或指定私钥路径，强制 `BatchMode=yes`）与 **密码认证**（强制 `NumberOfPasswordPrompts=1` 并通过应用自身早期 `SSH_ASKPASS` 模式读取 `0o600` `credentials.json`，密码错误仅失败一次，绝不循环重试触发服务端 `fail2ban` 封禁）。
 - **套接字级就绪探针与明暗自适应 `stderr` 诊断抽屉。** 借助 Darwin `proc_pidfdinfo` 单次遍历核验子进程全部本地监听套接字就绪状态，不向远端业务服务发送任何虚假 TCP 探测包；实时捕获远端目标端口拒连（`open failed`）与本地端口遮蔽告警，并在明暗同色调内凹抽屉内提供一键拷贝的加固 `/usr/bin/ssh` 命令预览与带故障行高亮的 64 KiB 循环 `stderr` 日志。
 - **原生三栏设置窗口、免重启双语切换与更新检查。** 采用原生 `.preference` 工具栏（**隧道**、**通用**、**关于**），支持 English、`简体中文` 与跟随 macOS 免重启即时切换，集成登录时启动（`SMAppService`）以及可选的 GitHub Releases 版本检查与 Homebrew 升级命令一键拷贝。
+- **安全的本地 CLI 控制与内置 Agent Skill。** 通过属主独占的 `0o600` Unix 域套接字（`~/.tunnelbar/control.sock`，使用 Darwin `LOCAL_PEERCRED` 校验对端 UID）为脚本与编程 Agent 提供无 Dock 图标闪动的命令行控制（`tunnelbar list --json`、`status`、`connect <名称|--group 组名|--all> --wait --json`、`disconnect`），并附带可直接加载的 [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)。
 
 <p align="left">
   <img src="assets/screenshots/settings-zh.png" alt="TunnelBar 设置窗口隧道页，展示分组侧边栏、一体化光学薄荷青链路与遥测仪表盘、实时 RTT 趋势图、行内分组与多规则本地转发配置" width="840" />
@@ -101,6 +102,20 @@ swift test
 <p align="left">
   <img src="assets/screenshots/diagnostics-zh.png" alt="TunnelBar 设置窗口诊断视图，展示密码认证、一键换口冲突恢复、左跳红色故障连线定位、加固 OpenSSH 启动命令预览以及同色调内凹高亮 stderr 日志抽屉" width="840" />
 </p>
+
+## 命令行与编程 Agent 集成
+
+通过 Homebrew 安装后会自动在 `PATH` 中注册 `tunnelbar` 命令（也可直接调用 `/Applications/TunnelBar.app/Contents/MacOS/TunnelBar`）。CLI 通过 `~/.tunnelbar/control.sock`（`0o600`、校验对端 UID）与运行中的 TunnelBar 应用通信，全程不触碰 AppKit 且不会闪现 Dock 图标：
+
+```sh
+tunnelbar list --json
+tunnelbar connect staging-db --wait --timeout 20 --json
+tunnelbar connect --group Staging --wait --json
+tunnelbar status staging-db --json
+tunnelbar disconnect staging-db --json
+```
+
+命令行接口严格遵循“只读与仅触发已配置隧道”边界：仅允许查询状态与启停用户已在应用中配置好的隧道或分组，绝不暴露已保存密码、SSH 私钥内容、配置修改接口或任意 `ssh` 启动能力。编程 Agent 可直接加载 [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)，按标准流程发现端点、等待本地套接字就绪、结构化处理 `local_port_in_use` / `app_not_running` 错误并在任务完成后清理临时隧道。
 
 ## 典型使用场景
 
@@ -116,6 +131,7 @@ swift test
 - **零遥测，默认零后台探测请求。** 默认配置下，TunnelBar 自身不发起任何后台网络请求。出站流量仅发生在你主动开启的 `/usr/bin/ssh` 隧道、你手动启用的可选 ICMP 链路质量探测（`probeConnectionQuality`，默认关闭），或你主动点击 / 勾选开启的 GitHub Releases 更新检查（`autoCheckForUpdates`，默认关闭）。
 - **独立的 `0o600` 凭据隔离与保留软链接的原子写入。** 隧道配置保存在 `~/.tunnelbar/config.json`（`0o700` 目录、`0o600` `O_EXCL` + `fsync` + `rename` 原子落盘并保留 dotfiles 软链接目标，内置 v1 到 v2 备份迁移及损坏/新版 schema 只读保护）。可选保存的 SSH 密码绝不写入 `config.json`、命令行 `argv` 或进程环境变量，而是独立存放于属主独占且拒绝软链接（`0o600` `O_NOFOLLOW`）的 `~/.tunnelbar/credentials.json` 中，并在删除隧道或切回密钥认证时立即擦除。
 - **加固的 `/usr/bin/ssh` 调用边界。** 每条隧道统一执行 `/usr/bin/ssh -n -N -L 127.0.0.1:<local>:<remoteBind>:<remote>`，强制设置 `ClearAllForwardings=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ForkAfterAuthentication=no`、`RemoteCommand=none`、`RequestTTY=no`、`ExitOnForwardFailure=yes`，并在目标主机前插入 `--` 阻断选项注入；内置自执行 `SSH_ASKPASS` 处理器严格拒绝主机指纹与 yes/no 确认提示，防止密码误回显。
+- **属主独占的 Unix 域套接字控制面（`~/.tunnelbar/control.sock`）。** 本地 CLI 仅连接 `0o700` 目录下的 `0o600` Unix 域套接字，每次接入通过 Darwin `LOCAL_PEERCRED` 严格核验对端有效 UID，限定单帧不超过 16 KiB，且仅开放已配置隧道的查询与启停接口，绝不泄露密码或私钥。
 - **仅解析 `argv` 的孤儿回收与单实例文件锁。** 孤儿进程清理通过 Darwin `KERN_PROCARGS2` 严格按 `argc` 边界解析参数（绝不读取进程环境变量内存区），在发送 `SIGTERM` 及升级 `SIGKILL` 前双重核验 `uid`、`ppid == 1`、`/usr/bin/ssh` 与 `SetEnv=TUNNELBAR_TUNNEL_ID=<UUID>` 标记，杜绝 PID 复用误杀。启动时在 `~/.tunnelbar/instance.lock` 获取 `O_CLOEXEC | O_NOFOLLOW` 排他 `flock`，重复启动自动唤醒运行中实例并干净退出。
 - **macOS 系统权限说明（零额外权限要求）。** TunnelBar 不申请辅助功能（Accessibility）、输入监控（Input Monitoring）、屏幕录制、完全磁盘访问、浏览器 Cookie/钥匙串读取或特权 Helper/Root 权限——即使启用可选的全局弹窗快捷键也通过 Carbon `RegisterEventHotKey` 实现，无需任何系统授权；开启 **登录时启动** 时仅通过系统标准 `SMAppService` 注册当前用户登录项。
 
@@ -124,7 +140,7 @@ swift test
 | 项目 | 状态 |
 | --- | --- |
 | 构建目标 | macOS 14.0（Sonoma）及以上；Universal 二进制（`arm64` + `x86_64`）；零外部 Swift 包依赖。 |
-| 本机实测 | Apple silicon（`arm64`）、macOS 27.3（Build 26C62）、Swift 6.4.4 / Xcode.app（已通过 11 个测试套件共 94 项离线 XCTest、明暗外观快照与对比度校验、Universal 打包、`codesign --verify --strict`、`lipo` 与 `xcrun vtool` 校验）。 |
+| 本机实测 | Apple silicon（`arm64`）、macOS 27.3（Build 26C62）、Swift 6.4.4 / Xcode.app（已通过 12 个测试套件共 102 项离线 XCTest、明暗外观快照与对比度校验、Universal 打包、`codesign --verify --strict`、`lipo`、`xcrun vtool`、Homebrew Cask `ruby -c` 与 Agent Skill 校验）。 |
 | 自动化 CI | 已配置面向 `macos-15`（Apple silicon）与 `macos-26-intel`（Intel）的 GitHub Actions 工作流，推送至 GitHub 后自动执行。 |
 | 待社区验证 | Intel Mac 实机图形界面交互，以及 macOS 14 / 15 实机运行；欢迎通过 GitHub Issues 反馈实测结果。 |
 | 界面语言 | 英文（默认）、简体中文（`zh-Hans`）及跟随 macOS。 |
