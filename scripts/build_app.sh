@@ -6,24 +6,27 @@ BUNDLE_ID="io.github.willaaaaaaaaa.TunnelBar"
 APP_VERSION="1.0.0"
 APP_BUILD="1"
 MIN_MACOS="14.0"
+SIGN_IDENTITY="-"
 
 usage() {
     cat <<'EOF'
-Usage: ./scripts/build_app.sh [--release | --universal] [--install | --run] [--version <X.Y.Z>] [--build-number <N>]
+Usage: ./scripts/build_app.sh [--release | --universal] [--install | --run] [--version <X.Y.Z>] [--build-number <N>] [--sign-identity <id>]
        ./scripts/build_app.sh -h|--help
 
-Build TunnelBar.app, assemble localized resources and AppIcon.icns, ad hoc sign it,
-and verify the bundle signature. By default writes dist/TunnelBar.app inside this
-checkout without modifying /Applications.
+Build TunnelBar.app, assemble localized resources and AppIcon.icns, sign it
+(ad hoc by default, or with hardened runtime and timestamp when --sign-identity
+is set), and verify the bundle signature. By default writes dist/TunnelBar.app
+inside this checkout without modifying /Applications.
 
 Options:
-  --release           Build a release binary for the host architecture (default: debug).
-  --universal         Build a release Universal binary (arm64 + x86_64) and verify both slices.
-  --install           Atomically install into /Applications/TunnelBar.app (with rollback on failure).
-  --run               Install into /Applications/TunnelBar.app and launch it.
-  --version <X.Y.Z>   Override CFBundleShortVersionString (default: 1.0.0).
-  --build-number <N>  Override CFBundleVersion (default: 1).
-  -h, --help          Show this help message and exit.
+  --release             Build a release binary for the host architecture (default: debug).
+  --universal           Build a release Universal binary (arm64 + x86_64) and verify both slices.
+  --install             Atomically install into /Applications/TunnelBar.app (with rollback on failure).
+  --run                 Install into /Applications/TunnelBar.app and launch it.
+  --version <X.Y.Z>     Override CFBundleShortVersionString (default: 1.0.0).
+  --build-number <N>    Override CFBundleVersion (default: 1).
+  --sign-identity <id>  Code-signing identity (default: "-" for ad hoc; non-"-" enables hardened runtime and timestamp).
+  -h, --help            Show this help message and exit.
 EOF
 }
 
@@ -62,6 +65,11 @@ while [[ $# -gt 0 ]]; do
         --build-number)
             [[ $# -ge 2 ]] || { echo "ERROR: --build-number requires a value" >&2; exit 2; }
             APP_BUILD="$2"
+            shift 2
+            ;;
+        --sign-identity)
+            [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --sign-identity requires a non-empty value" >&2; exit 2; }
+            SIGN_IDENTITY="$2"
             shift 2
             ;;
         *)
@@ -198,11 +206,16 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Sign nested SPM resource bundle first when present, then ad hoc sign the app bundle.
-if [[ -d "$RESOURCES_DIR/${APP_NAME}_${APP_NAME}.bundle" ]]; then
-    codesign --force --sign - "$RESOURCES_DIR/${APP_NAME}_${APP_NAME}.bundle"
+codesign_args=(--force --sign "$SIGN_IDENTITY")
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    codesign_args=(--force --options runtime --timestamp --sign "$SIGN_IDENTITY")
 fi
-codesign --force --sign - "$APP_BUNDLE"
+
+# Sign nested SPM resource bundle first when present, then sign the app bundle.
+if [[ -d "$RESOURCES_DIR/${APP_NAME}_${APP_NAME}.bundle" ]]; then
+    codesign "${codesign_args[@]}" "$RESOURCES_DIR/${APP_NAME}_${APP_NAME}.bundle"
+fi
+codesign "${codesign_args[@]}" "$APP_BUNDLE"
 codesign --verify --strict --verbose=2 "$APP_BUNDLE"
 
 if [[ "$universal" -eq 1 ]]; then

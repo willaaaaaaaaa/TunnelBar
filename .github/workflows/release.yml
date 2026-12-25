@@ -11,6 +11,9 @@ jobs:
   release:
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha256: ${{ steps.package.outputs.sha256 }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,6 +34,7 @@ jobs:
             exit 1
           fi
       - name: Package release archive, checksum, and notes
+        id: package
         env:
           TAG_NAME: ${{ github.ref_name }}
           REPO_SLUG: ${{ github.repository }}
@@ -39,6 +43,11 @@ jobs:
           asset="TunnelBar-${version}-universal-macos.zip"
           ditto -c -k --sequesterRsrc --keepParent dist/TunnelBar.app "$asset"
           shasum -a 256 "$asset" > "${asset}.sha256"
+          sha256="$(awk '{print $1}' "${asset}.sha256")"
+          {
+            echo "version=${version}"
+            echo "sha256=${sha256}"
+          } >> "$GITHUB_OUTPUT"
           awk -v ver="$version" '
             BEGIN { printing = 0 }
             /^## / { printing = (index($0, "## [" ver "]") == 1) }
@@ -74,3 +83,65 @@ jobs:
             --title "TunnelBar ${version}" \
             --notes-file release-notes.md \
             --repo "$REPO_SLUG"
+
+  update-homebrew-tap:
+    name: Update Homebrew Tap
+    needs: release
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render and push Casks/tunnelbar.rb
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_SLUG: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+          RELEASE_SHA256: ${{ needs.release.outputs.sha256 }}
+        run: |
+          tap_repo="${REPO_OWNER}/homebrew-tap"
+          if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN secret not configured; skipping automated ${tap_repo} update."
+            exit 0
+          fi
+
+          if [[ -z "$RELEASE_VERSION" || ! "$RELEASE_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "Missing or invalid release outputs (version='${RELEASE_VERSION}', sha256='${RELEASE_SHA256}')." >&2
+            exit 1
+          fi
+
+          repo_name="${REPO_SLUG#*/}"
+          tap_dir="$(mktemp -d "${TMPDIR:-/tmp}/tunnelbar-homebrew-tap.XXXXXX")"
+          trap 'rm -rf "$tap_dir"' EXIT
+
+          export GIT_TERMINAL_PROMPT=0
+          git_auth_args=(
+            -c credential.helper=
+            -c 'credential.https://github.com.helper=!f() { test "$1" = get || exit 0; printf "username=x-access-token\npassword=%s\n" "$HOMEBREW_TAP_TOKEN"; }; f'
+          )
+
+          git "${git_auth_args[@]}" clone --depth 1 --branch main "https://github.com/${tap_repo}.git" "$tap_dir"
+
+          cask_path="$tap_dir/Casks/tunnelbar.rb"
+          ./scripts/render_homebrew_cask.sh \
+            --version "$RELEASE_VERSION" \
+            --sha256 "$RELEASE_SHA256" \
+            --owner "$REPO_OWNER" \
+            --repo "$repo_name" \
+            --output "$cask_path"
+
+          ruby -c "$cask_path"
+
+          git -C "$tap_dir" add -- Casks/tunnelbar.rb
+          if git -C "$tap_dir" diff --cached --quiet -- Casks/tunnelbar.rb; then
+            echo "Casks/tunnelbar.rb is already up to date for ${RELEASE_VERSION}; nothing to push."
+            exit 0
+          fi
+
+          git -C "$tap_dir" config user.name "github-actions[bot]"
+          git -C "$tap_dir" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$tap_dir" commit -m "chore(cask): update tunnelbar to ${RELEASE_VERSION}"
+          git -C "$tap_dir" "${git_auth_args[@]}" push origin HEAD:main

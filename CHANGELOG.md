@@ -4,6 +4,15 @@ All notable changes to TunnelBar are documented here. This project follows Seman
 
 ## [Unreleased]
 
+### Added
+
+- Optional `--sign-identity <id>` flag in `scripts/build_app.sh` (defaults to `-` for ad hoc signing; non-`-` values sign nested `TunnelBar_TunnelBar.bundle` and `TunnelBar.app` with `--options runtime --timestamp` for future Apple notarization).
+- Post-release `update-homebrew-tap` job in `.github/workflows/release.yml` that renders `Casks/tunnelbar.rb` with `scripts/render_homebrew_cask.sh`, validates Ruby syntax with `ruby -c`, and commits and pushes updates to `<owner>/homebrew-tap` using a fine-grained `HOMEBREW_TAP_TOKEN` secret without persisted credentials (skips cleanly with a log notice when unset).
+
+### Changed
+
+- Updated `docs/design/compatibility-and-distribution.md` to document automated Stage 1 Homebrew Tap updates and the `--sign-identity` signing hook.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added
