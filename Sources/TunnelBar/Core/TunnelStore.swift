@@ -12,10 +12,10 @@ struct TunnelRuntimeDriver: Sendable {
         _ onStderrText: @escaping @Sendable (String) -> Void
     ) async throws -> any SSHProcessHandle
 
-    var preflightPort: @Sendable (_ port: Int, _ livePIDs: Set<pid_t>) async -> PortPreflightResult
+    var preflightPorts: @Sendable (_ ports: [Int], _ livePIDs: Set<pid_t>) async -> (port: Int, result: PortPreflightResult)
     var spawnSSH: SpawnSSHHandler
-    var probeReady: @Sendable (_ pid: pid_t, _ localPort: Int) async -> Bool
-    var detectShadow: @Sendable (_ port: Int, _ excludingPIDs: Set<pid_t>) async -> PortShadowInfo?
+    var probeReady: @Sendable (_ pid: pid_t, _ localPorts: [Int]) async -> Bool
+    var detectShadow: @Sendable (_ ports: [Int], _ excludingPIDs: Set<pid_t>) async -> (port: Int, info: PortShadowInfo)?
     var sweepLeftovers: @Sendable (_ livePIDs: Set<pid_t>, _ v1MigrationSnapshot: V1MigrationSnapshot?) async -> [pid_t]
     var validateFileExists: @Sendable (_ path: String) -> Bool
     var now: @Sendable () -> Date
@@ -25,13 +25,13 @@ struct TunnelRuntimeDriver: Sendable {
     var stableUptimeThreshold: TimeInterval
     var stderrEOFDrainTimeout: Duration
     var disconnectDrainTimeout: Duration
-    var isSessionHealthy: (@Sendable (_ pid: pid_t, _ localPort: Int) async -> Bool)? = nil
+    var isSessionHealthy: (@Sendable (_ pid: pid_t, _ localPorts: [Int]) async -> Bool)? = nil
     var monotonicNow: (@Sendable () -> TimeInterval)? = nil
     var backoffJitter: @Sendable () -> Double = { 1.0 }
     var hostStaggerDelay: Duration = .zero
 
     static let live = TunnelRuntimeDriver(
-        preflightPort: { await PortInspector.preflightLocalPort($0, liveChildPIDs: $1) },
+        preflightPorts: { await PortInspector.preflightLocalPorts($0, excludingPIDs: $1) },
         spawnSSH: { tunnel, global, credentialStoreURL, stderrBuffer, onStderrText in
             let args = SSHCommandBuilder.buildArguments(for: tunnel, global: global)
             let env = await SSHAgentHelper.buildEnvironmentAsync(
@@ -47,8 +47,8 @@ struct TunnelRuntimeDriver: Sendable {
                 onStderrText: onStderrText
             )
         },
-        probeReady: { SocketReadinessProbe.isListening(pid: $0, localPort: $1) },
-        detectShadow: { await PortInspector.detectPortShadowing(port: $0, excludingPIDs: $1) },
+        probeReady: { SocketReadinessProbe.isListening(pid: $0, localPorts: $1) },
+        detectShadow: { await PortInspector.detectPortShadowing(ports: $0, excludingPIDs: $1) },
         sweepLeftovers: { await PortInspector.sweepOrphanedLeftovers(liveChildPIDs: $0, v1MigrationSnapshot: $1) },
         validateFileExists: { FileManager.default.fileExists(atPath: $0) },
         now: { Date() },
@@ -58,14 +58,14 @@ struct TunnelRuntimeDriver: Sendable {
         stableUptimeThreshold: 60.0,
         stderrEOFDrainTimeout: .milliseconds(500),
         disconnectDrainTimeout: .seconds(2),
-        isSessionHealthy: { SocketReadinessProbe.isListening(pid: $0, localPort: $1) && PortInspector.hasValidOutboundInterface(pid: $0) },
+        isSessionHealthy: { PortInspector.isHealthy(pid: $0, localPorts: $1) },
         monotonicNow: { ProcessInfo.processInfo.systemUptime },
         backoffJitter: { Double.random(in: 0.8...1.2) },
         hostStaggerDelay: .milliseconds(60)
     )
 
-    func checkSessionHealth(pid: pid_t, localPort: Int) async -> Bool {
-        await (isSessionHealthy ?? probeReady)(pid, localPort)
+    func checkSessionHealth(pid: pid_t, localPorts: [Int]) async -> Bool {
+        await (isSessionHealthy ?? probeReady)(pid, localPorts)
     }
 
     func currentMonotonicTime() -> TimeInterval {
@@ -102,13 +102,14 @@ final class TunnelStore {
     var pendingCount: Int { items.filter { $0.state.isPending }.count }
     var failedCount: Int { items.filter { $0.state.isFailed }.count }
     var canDisconnectAll: Bool { items.contains { $0.state.isRunningOrPending } }
-    var canConnectAll: Bool {
-        items.contains {
-            switch $0.state {
-            case .connected, .connecting: false
-            case .disconnected, .failed, .reconnecting, .disconnecting: true
-            }
-        }
+    var canConnectAll: Bool { items.contains(where: canConnect(_:)) }
+
+    func canConnectGroup(_ group: String) -> Bool {
+        items(inGroup: group).contains(where: canConnect(_:))
+    }
+
+    func canDisconnectGroup(_ group: String) -> Bool {
+        items(inGroup: group).contains { $0.state.isRunningOrPending }
     }
 
     init(
@@ -188,16 +189,24 @@ final class TunnelStore {
 
     func connectAll() {
         let targets = items.compactMap { item -> (UUID, String, Bool)? in
-            switch item.state {
-            case .connected, .connecting: nil
-            case .disconnected, .failed, .reconnecting, .disconnecting: (item.id, item.config.host, true)
-            }
+            canConnect(item) ? (item.id, item.config.host, true) : nil
         }
         connectBatch(targets)
     }
 
     func disconnectAll() {
         for item in items where item.state.isRunningOrPending { disconnect(id: item.id) }
+    }
+
+    func connectGroup(_ group: String) {
+        let targets = items(inGroup: group).compactMap { item -> (UUID, String, Bool)? in
+            canConnect(item) ? (item.id, item.config.host, true) : nil
+        }
+        connectBatch(targets)
+    }
+
+    func disconnectGroup(_ group: String) {
+        for item in items(inGroup: group) where item.state.isRunningOrPending { disconnect(id: item.id) }
     }
 
     func addTunnel(_ config: TunnelConfig) {
@@ -355,14 +364,26 @@ final class TunnelStore {
             if case let .remoteTargetRefused(_, _, lastSeenAt) = item.warning, now.timeIntervalSince(lastSeenAt) >= 90 {
                 item.setWarning(nil)
             }
-            let localPort = item.config.localPort
+            let localPorts = item.config.locallyBoundPorts
             let gen = item.generation
             Task { [weak self, weak item] in
                 guard let self, let item else { return }
-                let healthy = proc.hasExited ? false : await self.driver.checkSessionHealth(pid: pid, localPort: localPort)
+                let healthy = proc.hasExited ? false : await self.driver.checkSessionHealth(pid: pid, localPorts: localPorts)
                 guard self.isStillCurrent(item, generation: gen), item.activeProcess === proc else { return }
                 if !healthy { proc.sendSIGTERMIfAlive() }
             }
+        }
+    }
+
+    private func items(inGroup group: String) -> [TunnelItem] {
+        let target = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        return items.filter { $0.config.normalizedGroup == target }
+    }
+
+    private func canConnect(_ item: TunnelItem) -> Bool {
+        switch item.state {
+        case .connected, .connecting: false
+        case .disconnected, .failed, .reconnecting, .disconnecting: true
         }
     }
 
@@ -433,19 +454,20 @@ final class TunnelStore {
             let startedAt = driver.now()
             item.setState(.connecting(pid: nil, startedAt: startedAt))
 
-            let preflight = await driver.preflightPort(tunnel.localPort, currentLivePIDs())
+            let localPorts = tunnel.locallyBoundPorts
+            let preflight = await driver.preflightPorts(localPorts, currentLivePIDs())
             guard isStillCurrent(item, generation: generation) else { return }
-            if case let .inUseByForeign(pid, processName) = preflight {
-                item.setState(.failed(.localPortInUse(port: tunnel.localPort, pid: pid, processName: processName)))
+            if case let .inUseByForeign(pid, processName) = preflight.result {
+                item.setState(.failed(.localPortInUse(port: preflight.port, pid: pid, processName: processName)))
                 return
             }
 
-            let (remoteHost, remotePort) = (tunnel.bracketedRemoteBindAddress, tunnel.remotePort)
+            let rules = tunnel.rules
             let handle: any SSHProcessHandle
             do {
                 handle = try await driver.spawnSSH(tunnel, global, credentialStore.fileURL, item.stderrBuffer) { [weak self] chunk in
                     Task { @MainActor [weak self] in
-                        self?.handleStderrChunk(chunk, tunnelID: id, generation: generation, remoteHost: remoteHost, remotePort: remotePort)
+                        self?.handleStderrChunk(chunk, tunnelID: id, generation: generation, rules: rules)
                     }
                 }
             } catch {
@@ -459,7 +481,7 @@ final class TunnelStore {
             item.activeProcess = handle
             item.setState(.connecting(pid: handle.pid, startedAt: startedAt))
 
-            let outcome = await awaitReadiness(item: item, handle: handle, generation: generation, localPort: tunnel.localPort)
+            let outcome = await awaitReadiness(item: item, handle: handle, generation: generation, localPorts: localPorts)
             guard isStillCurrent(item, generation: generation) else { return }
 
             switch outcome {
@@ -468,7 +490,7 @@ final class TunnelStore {
             case let .exitedEarly(exitCode):
                 clearActiveProcess(handle, from: item)
                 if !(await drainStderrAndRetry(item: item, handle: handle, generation: generation, stableUptimeReached: false) { slice in
-                    StderrClassifier.classify(stderrSlice: slice, exitCode: exitCode, phase: .connecting, localPort: tunnel.localPort)
+                    StderrClassifier.classify(stderrSlice: slice, exitCode: exitCode, phase: .connecting, localPorts: localPorts)
                 }) { return }
             case .timedOut:
                 await drainSpecificProcess(handle, for: item)
@@ -481,7 +503,7 @@ final class TunnelStore {
                 let connectedAt = driver.now()
                 item.setLastConnectedAt(connectedAt)
                 item.setState(.connected(pid: handle.pid, connectedAt: connectedAt))
-                scheduleAdvisoryShadowCheck(item: item, generation: generation, pid: handle.pid, port: tunnel.localPort)
+                scheduleAdvisoryShadowCheck(item: item, generation: generation, pid: handle.pid, ports: localPorts)
 
                 let exitCode = await handle.waitForExit()
                 guard isStillCurrent(item, generation: generation) else { return }
@@ -491,7 +513,7 @@ final class TunnelStore {
 
                 let stableUptimeReached = driver.now().timeIntervalSince(connectedAt) >= driver.stableUptimeThreshold
                 if !(await drainStderrAndRetry(item: item, handle: handle, generation: generation, stableUptimeReached: stableUptimeReached) { slice in
-                    StderrClassifier.classify(stderrSlice: slice, exitCode: exitCode, phase: .connected, localPort: tunnel.localPort)
+                    StderrClassifier.classify(stderrSlice: slice, exitCode: exitCode, phase: .connected, localPorts: localPorts)
                 }) { return }
             }
         }
@@ -524,7 +546,7 @@ final class TunnelStore {
         item: TunnelItem,
         handle: any SSHProcessHandle,
         generation: UInt64,
-        localPort: Int
+        localPorts: [Int]
     ) async -> ReadinessOutcome {
         let deadline = driver.now().addingTimeInterval(durationToSeconds(driver.readinessTimeout))
         let maxPoll = max(.milliseconds(1), driver.readinessPollInterval)
@@ -534,7 +556,7 @@ final class TunnelStore {
             guard isStillCurrent(item, generation: generation) else { return .cancelled }
             if handle.hasExited { return .exitedEarly(handle.exitCode ?? -1) }
 
-            let listening = await driver.probeReady(handle.pid, localPort)
+            let listening = await driver.probeReady(handle.pid, localPorts)
             guard isStillCurrent(item, generation: generation) else { return .cancelled }
             if handle.hasExited { return .exitedEarly(handle.exitCode ?? -1) }
             if listening { return .ready }
@@ -620,17 +642,17 @@ final class TunnelStore {
         Set(items.compactMap { ($0.activeProcess?.hasExited == false) ? $0.activeProcess?.pid : nil })
     }
 
-    private func handleStderrChunk(_ chunk: String, tunnelID: UUID, generation: UInt64, remoteHost: String, remotePort: Int) {
+    private func handleStderrChunk(_ chunk: String, tunnelID: UUID, generation: UInt64, rules: [ForwardRule]) {
         guard let item = item(for: tunnelID), item.generation == generation else { return }
 
-        if item.state.isConnected {
+        if item.state.isConnected, rules.contains(where: \.isLocal) {
             let totalWritten = item.stderrBuffer.totalBytesWritten
             let startOffset = item.activeProcess?.spawnEpoch.startOffset ?? 0
             let recentStart = totalWritten &- min(512, totalWritten)
             let scanStart = max(startOffset, max(item.lastRefusedWarningOffset, recentStart))
             let tailSlice = item.stderrBuffer.slice(since: scanStart)
             if let matchRange = tailSlice.range(of: "open failed: connect failed:", options: [.caseInsensitive, .backwards]),
-               let warning = StderrClassifier.detectRemoteTargetRefused(in: tailSlice, remoteHost: remoteHost, remotePort: remotePort, now: driver.now())
+               let warning = StderrClassifier.detectRemoteTargetRefused(in: tailSlice, rules: rules, now: driver.now())
             {
                 let remainingUTF8 = UInt64(tailSlice[matchRange.upperBound...].utf8.count)
                 item.lastRefusedWarningOffset = totalWritten &- min(remainingUTF8, totalWritten)
@@ -649,16 +671,16 @@ final class TunnelStore {
         }
     }
 
-    private func scheduleAdvisoryShadowCheck(item: TunnelItem, generation: UInt64, pid: pid_t, port: Int) {
+    private func scheduleAdvisoryShadowCheck(item: TunnelItem, generation: UInt64, pid: pid_t, ports: [Int]) {
         item.shadowCheckTask?.cancel()
         item.shadowCheckTask = Task { [weak self, weak item] in
             guard let self, let item,
-                  let shadow = await self.driver.detectShadow(port, Set([pid])),
+                  let shadow = await self.driver.detectShadow(ports, Set([pid])),
                   !Task.isCancelled,
                   self.isStillCurrent(item, generation: generation),
                   item.state.isConnected
             else { return }
-            item.setWarning(.portShadowed(port: port, processName: shadow.processName, pid: shadow.pid, listenAddress: shadow.listenAddress))
+            item.setWarning(.portShadowed(port: shadow.port, processName: shadow.info.processName, pid: shadow.info.pid, listenAddress: shadow.info.listenAddress))
         }
     }
 

@@ -206,6 +206,12 @@ private final class MockHarness: Sendable {
         var sessionHealthy: Bool = true
         var spawnedHandles: [MockSSHProcessHandle] = []
         var probeCount: Int = 0
+        var probedPortLists: [[Int]] = []
+        var preflightedPortLists: [[Int]] = []
+        var shadowedPortLists: [[Int]] = []
+        var sleepDurations: [Duration] = []
+        var busyPort: Int? = nil
+        var shadowPort: Int? = nil
     }
 
     let clock = FakeClock()
@@ -217,6 +223,22 @@ private final class MockHarness: Sendable {
 
     var probeCount: Int {
         state.withLock { $0.probeCount }
+    }
+
+    var probedPortLists: [[Int]] {
+        state.withLock { $0.probedPortLists }
+    }
+
+    var preflightedPortLists: [[Int]] {
+        state.withLock { $0.preflightedPortLists }
+    }
+
+    var shadowedPortLists: [[Int]] {
+        state.withLock { $0.shadowedPortLists }
+    }
+
+    var sleepDurations: [Duration] {
+        state.withLock { $0.sleepDurations }
     }
 
     func setAutoReady(_ enabled: Bool) {
@@ -239,9 +261,29 @@ private final class MockHarness: Sendable {
         state.withLock { $0.sessionHealthy = healthy }
     }
 
-    func makeDriver(sleepDuration: Duration = .milliseconds(5), sleepGate: SleepGate? = nil) -> TunnelRuntimeDriver {
+    func setBusyPort(_ port: Int?) {
+        state.withLock { $0.busyPort = port }
+    }
+
+    func setShadowPort(_ port: Int?) {
+        state.withLock { $0.shadowPort = port }
+    }
+
+    func makeDriver(
+        sleepDuration: Duration = .milliseconds(5),
+        sleepGate: SleepGate? = nil,
+        hostStaggerDelay: Duration = .zero
+    ) -> TunnelRuntimeDriver {
         TunnelRuntimeDriver(
-            preflightPort: { _, _ in .available },
+            preflightPorts: { ports, _ in
+                self.state.withLock { s in
+                    s.preflightedPortLists.append(ports)
+                    if let busy = s.busyPort, ports.contains(busy) {
+                        return (port: busy, result: .inUseByForeign(pid: 9999, processName: "busy-proc"))
+                    }
+                    return (port: ports.first ?? 0, result: .available)
+                }
+            },
             spawnSSH: { _, _, _, stderrBuffer, onStderrText in
                 let (pid, blockDrain) = self.state.withLock { s -> (pid_t, Bool) in
                     s.nextPID += 1
@@ -263,17 +305,27 @@ private final class MockHarness: Sendable {
                 }
                 return handle
             },
-            probeReady: { pid, _ in
+            probeReady: { pid, ports in
                 self.state.withLock {
                     $0.probeCount += 1
+                    $0.probedPortLists.append(ports)
                     return $0.readyPIDs.contains(pid)
                 }
             },
-            detectShadow: { _, _ in nil },
+            detectShadow: { ports, _ in
+                self.state.withLock { s in
+                    s.shadowedPortLists.append(ports)
+                    if let shadow = s.shadowPort, ports.contains(shadow) {
+                        return (port: shadow, info: PortShadowInfo(processName: "node", pid: 4321, listenAddress: "0.0.0.0:\(shadow)"))
+                    }
+                    return nil
+                }
+            },
             sweepLeftovers: { _, _ in [] },
             validateFileExists: { _ in true },
             now: { self.clock.now() },
-            sleep: { _ in
+            sleep: { duration in
+                self.state.withLock { $0.sleepDurations.append(duration) }
                 if let sleepGate {
                     try await sleepGate.wait()
                 } else {
@@ -285,12 +337,14 @@ private final class MockHarness: Sendable {
             stableUptimeThreshold: 60.0,
             stderrEOFDrainTimeout: .milliseconds(200),
             disconnectDrainTimeout: .seconds(2),
-            isSessionHealthy: { pid, _ in
+            isSessionHealthy: { pid, ports in
                 self.state.withLock {
                     $0.probeCount += 1
+                    $0.probedPortLists.append(ports)
                     return $0.readyPIDs.contains(pid) && $0.sessionHealthy
                 }
-            }
+            },
+            hostStaggerDelay: hostStaggerDelay
         )
     }
 }
@@ -1068,5 +1122,109 @@ final class TunnelStateMachineTests: XCTestCase {
         XCTAssertTrue(enItems[0].isEnabled)
         XCTAssertFalse(enItems[1].isEnabled)
         XCTAssertEqual(enItems.last?.keyEquivalent, "q")
+    }
+
+    func testConnectGroupAndDisconnectGroupIsolateNamedGroupsAndStaggerSameHost() async throws {
+        let stagingA = TunnelConfig(name: "Staging DB", group: "Staging", host: "bastion.staging.example.com", remotePort: 5432, localPort: 15432)
+        let stagingB = TunnelConfig(name: "Staging Cache", group: "  Staging  ", host: "bastion.staging.example.com", remotePort: 6379, localPort: 16379)
+        let prod = TunnelConfig(name: "Prod Web", group: "Production", host: "prod.example.com", remotePort: 443, localPort: 18443)
+        let ungrouped = TunnelConfig(name: "Scratch", group: "", host: "scratch.example.com", remotePort: 8080, localPort: 18080)
+
+        let configStore = try makeConfigStore(tunnels: [stagingA, stagingB, prod, ungrouped])
+        let harness = MockHarness()
+        let store = TunnelStore(
+            configStore: configStore,
+            driver: harness.makeDriver(sleepDuration: .milliseconds(2), hostStaggerDelay: .milliseconds(60)),
+            enableSystemMonitors: false
+        )
+
+        XCTAssertTrue(store.canConnectGroup("Staging"))
+        XCTAssertFalse(store.canDisconnectGroup("Staging"))
+        XCTAssertFalse(store.canConnectGroup("NonExistent"))
+        XCTAssertFalse(store.canDisconnectGroup("NonExistent"))
+
+        store.connectGroup("  Staging ")
+        await assertEventually {
+            store.item(for: stagingA.id)?.state.isConnected == true
+                && store.item(for: stagingB.id)?.state.isConnected == true
+        }
+        XCTAssertEqual(store.item(for: prod.id)?.state, .disconnected)
+        XCTAssertEqual(store.item(for: ungrouped.id)?.state, .disconnected)
+        XCTAssertFalse(store.canConnectGroup("Staging"))
+        XCTAssertTrue(store.canDisconnectGroup("Staging"))
+        XCTAssertTrue(store.canConnectGroup("Production"))
+        XCTAssertFalse(store.canDisconnectGroup("Production"))
+        XCTAssertTrue(
+            harness.sleepDurations.contains(.milliseconds(60)),
+            "Same-host tunnels in a group batch must receive 60ms stagger: \(harness.sleepDurations)"
+        )
+
+        store.connectGroup("Production")
+        await assertEventually { store.item(for: prod.id)?.state.isConnected == true }
+        XCTAssertEqual(store.item(for: ungrouped.id)?.state, .disconnected)
+
+        store.disconnectGroup("Staging")
+        await assertEventually {
+            store.item(for: stagingA.id)?.state == .disconnected
+                && store.item(for: stagingB.id)?.state == .disconnected
+        }
+        XCTAssertTrue(store.item(for: prod.id)?.state.isConnected == true)
+        XCTAssertTrue(store.canConnectGroup("Staging"))
+        XCTAssertFalse(store.canDisconnectGroup("Staging"))
+        XCTAssertTrue(store.canDisconnectGroup("Production"))
+    }
+
+    func testMultiRuleTunnelPreflightsProbesShadowsAndSuppressesDynamicRemoteRefused() async throws {
+        let multi = TunnelConfig(
+            name: "Multi Bastion",
+            group: "Dev",
+            host: "bastion.example.com",
+            rules: [
+                ForwardRule(kind: .local(localPort: 15432, remoteBindAddress: "127.0.0.1", remotePort: 5432)),
+                ForwardRule(kind: .dynamic(localPort: 1080)),
+            ]
+        )
+        let dynamicOnly = TunnelConfig(
+            name: "SOCKS Proxy",
+            group: "Dev",
+            host: "proxy.example.com",
+            rules: [
+                ForwardRule(kind: .dynamic(localPort: 1081)),
+            ]
+        )
+
+        let configStore = try makeConfigStore(tunnels: [multi, dynamicOnly])
+        let harness = MockHarness()
+        let store = TunnelStore(configStore: configStore, driver: harness.makeDriver(), enableSystemMonitors: false)
+
+        harness.setBusyPort(1080)
+        store.connect(id: multi.id)
+        await assertEventually {
+            store.item(for: multi.id)?.state == .failed(.localPortInUse(port: 1080, pid: 9999, processName: "busy-proc"))
+        }
+        XCTAssertTrue(harness.preflightedPortLists.contains([15432, 1080]))
+
+        harness.setBusyPort(nil)
+        harness.setShadowPort(1080)
+        store.connect(id: multi.id)
+        await assertEventually {
+            store.item(for: multi.id)?.state.isConnected == true
+                && store.item(for: multi.id)?.warning == .portShadowed(port: 1080, processName: "node", pid: 4321, listenAddress: "0.0.0.0:1080")
+        }
+        XCTAssertTrue(harness.probedPortLists.contains([15432, 1080]))
+        XCTAssertTrue(harness.shadowedPortLists.contains([15432, 1080]))
+
+        harness.setShadowPort(nil)
+        store.connect(id: dynamicOnly.id)
+        await assertEventually {
+            store.item(for: dynamicOnly.id)?.state.isConnected == true
+        }
+        let dynamicHandle = try XCTUnwrap(harness.spawnedHandles.last)
+        dynamicHandle.emitStderr("channel 2: open failed: connect failed: Connection refused\n")
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertNil(
+            store.item(for: dynamicOnly.id)?.warning,
+            "Dynamic-only SOCKS5 tunnels must not raise remoteTargetRefused warnings"
+        )
     }
 }

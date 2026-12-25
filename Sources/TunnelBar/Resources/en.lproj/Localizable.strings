@@ -180,6 +180,8 @@
 
 "error.config.empty_host" = "Host is required.";
 "error.config.empty_ports" = "Local port and remote port are required.";
+"error.config.empty_rules" = "At least one forwarding rule is required.";
+"error.config.unsupported_forward_type" = "Remote port forwarding (-R) is not yet supported.";
 "error.config.invalid_characters" = "Host, user, or bind address contains invalid characters or a leading '-'.";
 "error.config.invalid_port" = "Port %1$lld is out of range (must be 1–65535).";
 "error.config.duplicate_local_port" = "Local port %1$lld is already assigned to \"%2$@\".";

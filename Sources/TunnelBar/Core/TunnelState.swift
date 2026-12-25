@@ -48,7 +48,7 @@ enum TunnelWarning: Equatable, Sendable {
 }
 
 enum InvalidConfigReason: Equatable, Sendable {
-    case emptyHost, emptyPorts, invalidCharactersInTarget, emptyPassword
+    case emptyHost, emptyPorts, emptyRules, unsupportedForwardType, invalidCharactersInTarget, emptyPassword
     case invalidPort(Int), duplicateLocalPort(port: Int, otherTunnelName: String), missingIdentityFile(String)
 }
 

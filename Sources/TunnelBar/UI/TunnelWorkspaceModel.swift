@@ -115,7 +115,7 @@ struct TunnelDraft: Equatable, Identifiable, Sendable {
             guard let localPort = Int(localPortText), (1...65_535).contains(localPort) else {
                 return .invalidPort(Int(localPortText) ?? 0)
             }
-            if let duplicate = siblings.first(where: { $0.id != id && $0.localPort == localPort }) {
+            if let duplicate = siblings.first(where: { $0.id != id && $0.locallyBoundPorts.contains(localPort) }) {
                 return .duplicateLocalPort(port: localPort, otherTunnelName: duplicate.name)
             }
         }
@@ -406,6 +406,7 @@ final class TunnelWorkspaceModel {
 
         var merged = draft.parsedConfig()
         merged.name = item.config.name
+        merged.group = item.config.group
         merged.enabled = item.config.enabled
         merged.autoReconnect = item.config.autoReconnect
         merged.probeConnectionQuality = item.config.probeConnectionQuality
@@ -447,7 +448,7 @@ final class TunnelWorkspaceModel {
     }
 
     private func nextAvailableLocalPort(startingAt preferred: Int = 8080) -> Int {
-        let used = Set(store.items.map(\.config.localPort))
+        let used = Set(store.items.flatMap(\.config.locallyBoundPorts))
         var candidate = max(1024, min(preferred, 65_535))
         while used.contains(candidate), candidate < 65_535 { candidate += 1 }
         if !used.contains(candidate) { return candidate }

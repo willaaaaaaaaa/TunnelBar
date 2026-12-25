@@ -250,8 +250,10 @@ final class UpdateCheckerTests: XCTestCase {
         }
         """
         let decoded = try JSONDecoder().decode(AppConfig.self, from: Data(legacyJSON.utf8))
-        XCTAssertEqual(decoded.version, AppConfig.currentSchemaVersion)
+        XCTAssertEqual(decoded.version, 2)
         XCTAssertFalse(decoded.global.autoCheckForUpdates)
+        XCTAssertFalse(decoded.global.notifyOnTunnelEvents)
+        XCTAssertNil(decoded.global.globalShortcut)
 
         var updated = decoded
         updated.global.autoCheckForUpdates = true

@@ -19,6 +19,7 @@ struct ConfigLoadOutcome: Sendable {
     var loadState: ConfigLoadState
     var loadedVersion: Int? = nil
     var needsV1Backup = false
+    var needsV2Backup = false
     var rawOriginalData: Data? = nil
     var v1MigrationSnapshot: V1MigrationSnapshot? = nil
 }
@@ -42,6 +43,12 @@ struct ConfigFileIO: Sendable {
         let resolved = resolvedTargetURL()
         return resolved.deletingLastPathComponent()
             .appendingPathComponent("\(resolved.lastPathComponent).v1.bak", isDirectory: false)
+    }
+
+    var v2BackupURL: URL {
+        let resolved = resolvedTargetURL()
+        return resolved.deletingLastPathComponent()
+            .appendingPathComponent("\(resolved.lastPathComponent).v2.bak", isDirectory: false)
     }
 
     func load() -> ConfigLoadOutcome {
@@ -78,6 +85,7 @@ struct ConfigFileIO: Sendable {
 
             let (decoded, lossy) = try AppConfig.decodeLossy(from: rawData)
             let needsV1Backup = decoded.version == 1 && !FileManager.default.fileExists(atPath: v1BackupURL.path)
+            let needsV2Backup = decoded.version == 2 && !FileManager.default.fileExists(atPath: v2BackupURL.path)
             let v1Snapshot: V1MigrationSnapshot? = needsV1Backup ? {
                 let rawKeepAlive = AppConfig.extractRawV1KeepAlive(from: rawData)
                 return V1MigrationSnapshot(
@@ -96,6 +104,7 @@ struct ConfigFileIO: Sendable {
                 loadState: state,
                 loadedVersion: decoded.version,
                 needsV1Backup: needsV1Backup,
+                needsV2Backup: needsV2Backup,
                 rawOriginalData: rawData,
                 v1MigrationSnapshot: v1Snapshot
             )
@@ -119,6 +128,15 @@ struct ConfigFileIO: Sendable {
     @discardableResult
     func writeV1BackupIfMissing(_ rawData: Data) throws -> URL {
         let backup = v1BackupURL
+        if !FileManager.default.fileExists(atPath: backup.path) {
+            try Self.writeAtomic0600(data: rawData, to: backup)
+        }
+        return backup
+    }
+
+    @discardableResult
+    func writeV2BackupIfMissing(_ rawData: Data) throws -> URL {
+        let backup = v2BackupURL
         if !FileManager.default.fileExists(atPath: backup.path) {
             try Self.writeAtomic0600(data: rawData, to: backup)
         }
@@ -233,6 +251,8 @@ final class ConfigStore {
     @ObservationIgnored private let io: ConfigFileIO
     @ObservationIgnored private var needsV1Backup: Bool
     @ObservationIgnored private var rawV1Data: Data?
+    @ObservationIgnored private var needsV2Backup: Bool
+    @ObservationIgnored private var rawV2Data: Data?
     @ObservationIgnored private var pendingV1MigrationSnapshot: V1MigrationSnapshot?
 
     var isReadOnly: Bool { loadState.isReadOnly }
@@ -247,6 +267,8 @@ final class ConfigStore {
         self.loadState = outcome.loadState
         self.needsV1Backup = outcome.needsV1Backup
         self.rawV1Data = outcome.needsV1Backup ? outcome.rawOriginalData : nil
+        self.needsV2Backup = outcome.needsV2Backup
+        self.rawV2Data = outcome.needsV2Backup ? outcome.rawOriginalData : nil
         self.pendingV1MigrationSnapshot = outcome.v1MigrationSnapshot
     }
 
@@ -284,6 +306,8 @@ final class ConfigStore {
         loadState = .writable
         needsV1Backup = false
         rawV1Data = nil
+        needsV2Backup = false
+        rawV2Data = nil
         pendingV1MigrationSnapshot = nil
         persist()
     }
@@ -300,6 +324,11 @@ final class ConfigStore {
                 try io.writeV1BackupIfMissing(rawV1Data)
                 needsV1Backup = false
                 self.rawV1Data = nil
+            }
+            if needsV2Backup, let rawV2Data {
+                try io.writeV2BackupIfMissing(rawV2Data)
+                needsV2Backup = false
+                self.rawV2Data = nil
             }
             config.version = AppConfig.currentSchemaVersion
             try io.save(config)

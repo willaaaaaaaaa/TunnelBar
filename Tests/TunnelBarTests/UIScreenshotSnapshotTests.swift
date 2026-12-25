@@ -184,7 +184,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
 
         let configStore = ConfigStore(io: io)
         let driver = TunnelRuntimeDriver(
-            preflightPort: { _, _ in .available },
+            preflightPorts: { ports, _ in (ports.first ?? 0, .available) },
             spawnSSH: { _, _, _, buffer, _ in StaticConnectedProcessHandle(pid: 42108, stderrBuffer: buffer) },
             probeReady: { _, _ in true },
             detectShadow: { _, _ in nil },

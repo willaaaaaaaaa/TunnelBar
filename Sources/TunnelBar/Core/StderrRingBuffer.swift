@@ -171,7 +171,7 @@ enum StderrClassifier: Sendable {
 
     private static let remoteForwardFailedRegex = regex(#"remote port forwarding failed for listen port (\d+)"#)
     private static let cannotListenPortRegex = regex(#"cannot listen to port:\s*(\d+)"#)
-    private static let bindAddressInUseRegex = regex(#"bind\s+\[?127\.0\.0\.1\]?:\d+:\s*address already in use"#)
+    private static let bindAddressInUseRegex = regex(#"bind\s+\[?127\.0\.0\.1\]?:(\d+):\s*address already in use"#)
     private static let badConfigTermRegex = regex(#"terminating,\s*\d+\s+bad configuration options?"#)
     private static let connectionClosedByPortRegex = regex(#"connection closed by .+ port"#)
     private static let connectPermissionDeniedRegex = regex(#"connect to host .+: permission denied"#)
@@ -199,8 +199,18 @@ enum StderrClassifier: Sendable {
     ]
 
     static func classify(stderrSlice: String, exitCode: Int32, phase: ExitPhase, localPort: Int) -> TunnelFailure {
+        classify(stderrSlice: stderrSlice, exitCode: exitCode, phase: phase, localPorts: [localPort])
+    }
+
+    static func classify(stderrSlice: String, exitCode: Int32, phase: ExitPhase, localPorts: [Int]) -> TunnelFailure {
         let tail = conciseTail(from: stderrSlice)
-        if let terminal = classifyNonRetryable(stderrSlice: stderrSlice, tail: tail, exitCode: exitCode, phase: phase, localPort: localPort) {
+        if let terminal = classifyNonRetryable(
+            stderrSlice: stderrSlice,
+            tail: tail,
+            exitCode: exitCode,
+            phase: phase,
+            localPorts: localPorts
+        ) {
             return terminal
         }
         if containsAnyCaseInsensitive(stderrSlice, timeoutSubstrings) {
@@ -221,18 +231,23 @@ enum StderrClassifier: Sendable {
         tail: String,
         exitCode: Int32,
         phase: ExitPhase,
-        localPort: Int
+        localPorts: [Int]
     ) -> TunnelFailure? {
         if let conflictedPort = matchFirstPort(remoteForwardFailedRegex, in: stderrSlice) {
             return .sshConfigForwardConflict(port: conflictedPort)
         }
         if let listenPort = matchFirstPort(cannotListenPortRegex, in: stderrSlice) {
-            return listenPort != localPort
-                ? .sshConfigForwardConflict(port: listenPort)
-                : .localPortInUse(port: localPort, pid: nil, processName: nil)
+            return localPorts.contains(listenPort)
+                ? .localPortInUse(port: listenPort, pid: nil, processName: nil)
+                : .sshConfigForwardConflict(port: listenPort)
         }
-        if matches(bindAddressInUseRegex, in: stderrSlice) || containsCaseInsensitive(stderrSlice, "Could not request local forwarding") {
-            return .localPortInUse(port: localPort, pid: nil, processName: nil)
+        if let boundPort = matchFirstPort(bindAddressInUseRegex, in: stderrSlice) {
+            return localPorts.contains(boundPort)
+                ? .localPortInUse(port: boundPort, pid: nil, processName: nil)
+                : .sshConfigForwardConflict(port: boundPort)
+        }
+        if containsCaseInsensitive(stderrSlice, "Could not request local forwarding") {
+            return .localPortInUse(port: localPorts.first ?? 0, pid: nil, processName: nil)
         }
         if containsAnyCaseInsensitive(stderrSlice, hostKeySubstrings) {
             return .hostKeyVerificationFailed(detail: tail)
@@ -252,6 +267,18 @@ enum StderrClassifier: Sendable {
         containsCaseInsensitive(chunk, "open failed: connect failed:")
             ? .remoteTargetRefused(remoteHost: remoteHost, remotePort: remotePort, lastSeenAt: now)
             : nil
+    }
+
+    static func detectRemoteTargetRefused(in chunk: String, rules: [ForwardRule], now: Date = Date()) -> TunnelWarning? {
+        guard let localRule = rules.first(where: \.isLocal),
+              case let .local(_, _, remotePort) = localRule.kind
+        else { return nil }
+        return detectRemoteTargetRefused(
+            in: chunk,
+            remoteHost: localRule.bracketedRemoteBindAddress,
+            remotePort: remotePort,
+            now: now
+        )
     }
 
     static func conciseTail(from text: String, maxLines: Int = 3, maxChars: Int = 240) -> String {

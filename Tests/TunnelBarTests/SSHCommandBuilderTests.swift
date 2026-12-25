@@ -245,4 +245,147 @@ final class SSHCommandBuilderTests: XCTestCase {
             "User ~/.ssh/config LocalForward is additive in OpenSSH (handled via .sshConfigForwardConflict): \(localForwards)"
         )
     }
+
+    func testMixedLocalAndDynamicRulesBuildHardenedArgumentsAndPassOpenSSHMinusG() throws {
+        let id = UUID(uuidString: "BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF")!
+        let tunnel = TunnelConfig(
+            id: id,
+            name: "Bastion Bundle",
+            group: "Staging",
+            host: "bastion.example.invalid",
+            sshPort: 2222,
+            user: "ops",
+            rules: [
+                ForwardRule(label: "PG", kind: .local(localPort: 15432, remoteBindAddress: "127.0.0.1", remotePort: 5432)),
+                ForwardRule(label: "Redis", kind: .local(localPort: 16379, remoteBindAddress: "::1", remotePort: 6379)),
+                ForwardRule(label: "Proxy", kind: .dynamic(localPort: 1080)),
+            ]
+        )
+        let args = SSHCommandBuilder.buildArguments(for: tunnel, global: GlobalConfig())
+
+        XCTAssertEqual(Array(args.prefix(8)), [
+            "-n", "-N",
+            "-L", "127.0.0.1:15432:127.0.0.1:5432",
+            "-L", "127.0.0.1:16379:[::1]:6379",
+            "-D", "127.0.0.1:1080",
+        ])
+        XCTAssertTrue(args.contains("ClearAllForwardings=no"))
+        XCTAssertTrue(args.contains("PermitLocalCommand=no"))
+        XCTAssertTrue(args.contains("ExitOnForwardFailure=yes"))
+        XCTAssertTrue(args.contains("SetEnv=TUNNELBAR_TUNNEL_ID=\(id.uuidString)"))
+        XCTAssertEqual(args.suffix(2), ["--", "ops@bastion.example.invalid"])
+
+        let display = SSHCommandBuilder.displayCommand(for: tunnel, global: GlobalConfig())
+        XCTAssertTrue(display.contains("-L 127.0.0.1:15432:127.0.0.1:5432"))
+        XCTAssertTrue(display.contains("-L '127.0.0.1:16379:[::1]:6379'"))
+        XCTAssertTrue(display.contains("-D 127.0.0.1:1080"))
+        XCTAssertFalse(display.contains("TUNNELBAR_TUNNEL_ID"))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tunnelbar-ssh-g-multi-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let emptyConfig = tempDir.appendingPathComponent("ssh_config")
+        try "Host *\n    ClearAllForwardings yes\n    PermitLocalCommand yes\n".write(to: emptyConfig, atomically: true, encoding: .utf8)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: SSHCommandBuilder.sshExecutablePath)
+        process.arguments = ["-F", emptyConfig.path, "-G"] + args
+        let stdoutPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+
+        let lines = String(decoding: outData, as: UTF8.self)
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        XCTAssertTrue(lines.contains("clearallforwardings no"))
+        XCTAssertTrue(lines.contains("permitlocalcommand no"))
+        XCTAssertTrue(lines.contains { $0.hasPrefix("localforward ") && $0.contains("15432") && $0.contains("5432") })
+        XCTAssertTrue(lines.contains { $0.hasPrefix("localforward ") && $0.contains("16379") && $0.contains("6379") })
+        XCTAssertTrue(lines.contains { $0.hasPrefix("dynamicforward ") && $0.contains("1080") })
+    }
+
+    func testMultiRuleValidationRejectsEmptyRulesReservedRemoteAndDuplicatePorts() {
+        let sibling = TunnelConfig(
+            name: "Sibling Bundle",
+            host: "sibling.example.com",
+            rules: [
+                ForwardRule(kind: .local(localPort: 15432, remoteBindAddress: "127.0.0.1", remotePort: 5432)),
+                ForwardRule(kind: .dynamic(localPort: 1080)),
+            ]
+        )
+
+        XCTAssertEqual(
+            SSHCommandBuilder.validate(TunnelConfig(host: "h.example.com", rules: [])),
+            .emptyRules
+        )
+        XCTAssertEqual(
+            SSHCommandBuilder.validate(TunnelConfig(host: "h.example.com", rules: [
+                ForwardRule(kind: .remote(remoteBindAddress: "0.0.0.0", remotePort: 8080, localTargetHost: "127.0.0.1", localTargetPort: 3000)),
+            ])),
+            .unsupportedForwardType
+        )
+        XCTAssertEqual(
+            SSHCommandBuilder.validate(TunnelConfig(host: "h.example.com", rules: [
+                ForwardRule(kind: .local(localPort: 18080, remoteBindAddress: "127.0.0.1", remotePort: 8080)),
+                ForwardRule(kind: .local(localPort: 18081, remoteBindAddress: "-evil", remotePort: 8081)),
+            ])),
+            .invalidCharactersInTarget
+        )
+        XCTAssertEqual(
+            SSHCommandBuilder.validate(TunnelConfig(host: "h.example.com", rules: [
+                ForwardRule(kind: .dynamic(localPort: 0)),
+            ])),
+            .invalidPort(0)
+        )
+        XCTAssertEqual(
+            SSHCommandBuilder.validate(TunnelConfig(name: "Dup Self", host: "h.example.com", rules: [
+                ForwardRule(kind: .local(localPort: 18080, remoteBindAddress: "127.0.0.1", remotePort: 8080)),
+                ForwardRule(kind: .dynamic(localPort: 18080)),
+            ])),
+            .duplicateLocalPort(port: 18080, otherTunnelName: "Dup Self")
+        )
+        XCTAssertEqual(
+            SSHCommandBuilder.validate(
+                TunnelConfig(host: "h.example.com", rules: [
+                    ForwardRule(kind: .local(localPort: 1080, remoteBindAddress: "127.0.0.1", remotePort: 80)),
+                ]),
+                siblings: [sibling]
+            ),
+            .duplicateLocalPort(port: 1080, otherTunnelName: "Sibling Bundle")
+        )
+        XCTAssertNil(
+            SSHCommandBuilder.validate(
+                TunnelConfig(host: "h.example.com", rules: [
+                    ForwardRule(kind: .local(localPort: 15433, remoteBindAddress: "127.0.0.1", remotePort: 5432)),
+                    ForwardRule(kind: .dynamic(localPort: 1081)),
+                ]),
+                siblings: [sibling]
+            )
+        )
+
+        let localRule = ForwardRule(kind: .local(localPort: 18080, remoteBindAddress: "127.0.0.1", remotePort: 8080))
+        let dynamicRule = ForwardRule(kind: .dynamic(localPort: 1080))
+        let remoteRule = ForwardRule(kind: .remote(remoteBindAddress: "127.0.0.1", remotePort: 8080, localTargetHost: "127.0.0.1", localTargetPort: 3000))
+        XCTAssertEqual(localRule.localEndpointURL?.absoluteString, "http://127.0.0.1:18080")
+        XCTAssertEqual(dynamicRule.localEndpointURL?.absoluteString, "socks5h://127.0.0.1:1080")
+        XCTAssertNil(remoteRule.localEndpointURL)
+        XCTAssertTrue(TunnelConfig(host: "h", rules: [dynamicRule]).isDynamicOnly)
+        XCTAssertFalse(TunnelConfig(host: "h", rules: [localRule, dynamicRule]).isDynamicOnly)
+        XCTAssertFalse(TunnelConfig(host: "h", rules: []).isDynamicOnly)
+
+        var base = TunnelConfig(name: "A", group: "Staging", host: "h.example.com", rules: [localRule])
+        var metaEdit = base
+        metaEdit.group = "Production"
+        metaEdit.rules[0].label = "Primary"
+        XCTAssertFalse(base.connectionIdentityChanged(comparedTo: metaEdit))
+
+        base.rules.append(dynamicRule)
+        XCTAssertTrue(base.connectionIdentityChanged(comparedTo: metaEdit))
+    }
 }

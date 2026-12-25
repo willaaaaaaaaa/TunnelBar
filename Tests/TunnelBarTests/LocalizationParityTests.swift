@@ -178,6 +178,8 @@ final class LocalizationParityTests: XCTestCase {
         let reasons: [InvalidConfigReason] = [
             .emptyHost,
             .emptyPorts,
+            .emptyRules,
+            .unsupportedForwardType,
             .invalidCharactersInTarget,
             .invalidPort(0),
             .duplicateLocalPort(port: 8080, otherTunnelName: "API"),

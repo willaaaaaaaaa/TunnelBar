@@ -158,16 +158,24 @@ enum ProcessSocketInspector: Sendable {
 
 enum SocketReadinessProbe: Sendable {
     static func isListening(pid: pid_t, localPort: Int) -> Bool {
-        guard pid > 0, (1...65_535).contains(localPort) else { return false }
-        var found = false
+        isListening(pid: pid, localPorts: [localPort])
+    }
+
+    static func isListening(pid: pid_t, localPorts: [Int]) -> Bool {
+        guard pid > 0, !localPorts.isEmpty else { return false }
+        var remaining: Set<UInt16> = []
+        remaining.reserveCapacity(localPorts.count)
+        for port in localPorts {
+            guard (1...65_535).contains(port) else { return false }
+            remaining.insert(UInt16(port))
+        }
         ProcessSocketInspector.forEachTCPSocket(pid: pid) { tcpInfo in
             guard tcpInfo.tcpsi_state == TSI_S_LISTEN else { return false }
             let boundPort = UInt16(bigEndian: UInt16(truncatingIfNeeded: tcpInfo.tcpsi_ini.insi_lport))
-            guard Int(boundPort) == localPort else { return false }
-            found = true
-            return true
+            remaining.remove(boundPort)
+            return remaining.isEmpty
         }
-        return found
+        return remaining.isEmpty
     }
 }
 
@@ -450,6 +458,44 @@ enum PortInspector: Sendable {
         return .inUseByForeign(pid: nil, processName: nil)
     }
 
+    static func preflightLocalPorts(
+        _ ports: [Int],
+        excludingPIDs: Set<pid_t>
+    ) async -> (port: Int, result: PortPreflightResult) {
+        var seen: Set<Int> = []
+        for port in ports where seen.insert(port).inserted {
+            let result = await preflightLocalPort(port, liveChildPIDs: excludingPIDs)
+            if case .inUseByForeign = result {
+                return (port: port, result: result)
+            }
+        }
+        return (port: ports.first ?? 0, result: .available)
+    }
+
+    static func nextAvailableLocalPort(
+        startingAfter preferredPort: Int,
+        excluding reservedPorts: Set<Int> = [],
+        bindCheck: (Int) -> LocalPortBindCheck = checkLocalIPv4Bindable(port:)
+    ) -> Int? {
+        let minPort = 1_024
+        let maxPort = 65_535
+        let start = (minPort..<maxPort).contains(preferredPort) ? preferredPort + 1 : minPort
+
+        for candidate in start...maxPort {
+            if !reservedPorts.contains(candidate), case .available = bindCheck(candidate) {
+                return candidate
+            }
+        }
+        if start > minPort {
+            for candidate in minPort..<start {
+                if !reservedPorts.contains(candidate), case .available = bindCheck(candidate) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
     static func terminateProcess(
         pid: pid_t,
         expectedMarker: @escaping @Sendable ([String]) -> Bool,
@@ -520,26 +566,34 @@ enum PortInspector: Sendable {
     }
 
     static func detectPortShadowing(port: Int, excludingPIDs: Set<pid_t>) async -> PortShadowInfo? {
-        guard (1...65_535).contains(port) else { return nil }
+        await detectPortShadowing(ports: [port], excludingPIDs: excludingPIDs)?.info
+    }
+
+    static func detectPortShadowing(ports: [Int], excludingPIDs: Set<pid_t>) async -> (port: Int, info: PortShadowInfo)? {
+        let validPorts = Set(ports.filter { (1...65_535).contains($0) })
+        guard !validPorts.isEmpty else { return nil }
         for pid in ProcessArgsInspector.listUserPIDs() {
             if Task.isCancelled { return nil }
             guard !excludingPIDs.contains(pid) else { continue }
-            var matchedAddress: String?
+            var matched: (port: Int, address: String)?
             ProcessSocketInspector.forEachTCPSocket(pid: pid) { tcpInfo in
                 guard tcpInfo.tcpsi_state == TSI_S_LISTEN else { return false }
-                let boundPort = UInt16(bigEndian: UInt16(truncatingIfNeeded: tcpInfo.tcpsi_ini.insi_lport))
-                guard Int(boundPort) == port,
-                      let address = shadowListenAddress(from: tcpInfo.tcpsi_ini, port: port)
+                let boundPort = Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: tcpInfo.tcpsi_ini.insi_lport)))
+                guard validPorts.contains(boundPort),
+                      let address = shadowListenAddress(from: tcpInfo.tcpsi_ini, port: boundPort)
                 else { return false }
-                matchedAddress = address
+                matched = (boundPort, address)
                 return true
             }
-            if let listenAddress = matchedAddress {
+            if let matched {
                 let name = ProcessArgsInspector.bsdInfo(for: pid)?.name
-                return PortShadowInfo(
-                    processName: (name?.isEmpty == false) ? name : nil,
-                    pid: pid,
-                    listenAddress: listenAddress
+                return (
+                    port: matched.port,
+                    info: PortShadowInfo(
+                        processName: (name?.isEmpty == false) ? name : nil,
+                        pid: pid,
+                        listenAddress: matched.address
+                    )
                 )
             }
         }
@@ -594,25 +648,87 @@ enum PortInspector: Sendable {
         var healthy = true
         ProcessSocketInspector.forEachTCPSocket(pid: pid) { tcpInfo in
             guard tcpInfo.tcpsi_state == TSI_S_ESTABLISHED else { return false }
-            let ini = tcpInfo.tcpsi_ini
-            if (ini.insi_vflag & UInt8(INI_IPV6)) != 0 {
-                let addr6 = normalizedIPv6Bytes(ini.insi_laddr.ina_6)
-                if isIPv6Unspecified(addr6) || (ignoreLoopback && isIPv6Loopback(addr6)) { return false }
-                let (valid4, valid6) = resolvedAddrs()
-                if let mapped4 = ipv4FromMappedIPv6(addr6) {
-                    if ignoreLoopback && isIPv4Loopback(mapped4) { return false }
-                    if !valid4.contains(mapped4) && !valid6.contains(addr6) { healthy = false; return true }
-                } else if !valid6.contains(addr6) {
-                    healthy = false; return true
-                }
-            } else if (ini.insi_vflag & UInt8(INI_IPV4)) != 0 {
-                let addr4 = ini.insi_laddr.ina_46.i46a_addr4.s_addr
-                if addr4 == 0 || (ignoreLoopback && isIPv4Loopback(addr4)) { return false }
-                if !resolvedAddrs().ipv4.contains(addr4) { healthy = false; return true }
+            if !isEstablishedSocketOutboundValid(
+                ini: tcpInfo.tcpsi_ini,
+                resolvedAddrs: resolvedAddrs,
+                ignoreLoopback: ignoreLoopback
+            ) {
+                healthy = false
+                return true
             }
             return false
         }
         return healthy
+    }
+
+    static func isHealthy(
+        pid: pid_t,
+        localPorts: [Int],
+        activeIPv4: Set<UInt32>? = nil,
+        activeIPv6: Set<[UInt8]>? = nil,
+        ignoreLoopback: Bool = true
+    ) -> Bool {
+        guard pid > 0, !localPorts.isEmpty else { return false }
+        var remainingPorts: Set<UInt16> = []
+        remainingPorts.reserveCapacity(localPorts.count)
+        for port in localPorts {
+            guard (1...65_535).contains(port) else { return false }
+            remainingPorts.insert(UInt16(port))
+        }
+
+        var cachedSystemAddrs: (ipv4: Set<UInt32>, ipv6: Set<[UInt8]>)?
+        func resolvedAddrs() -> (ipv4: Set<UInt32>, ipv6: Set<[UInt8]>) {
+            if let activeIPv4, let activeIPv6 { return (activeIPv4, activeIPv6) }
+            let sys = cachedSystemAddrs ?? {
+                let fresh = activeOutboundAddresses()
+                cachedSystemAddrs = fresh
+                return fresh
+            }()
+            return (activeIPv4 ?? sys.ipv4, activeIPv6 ?? sys.ipv6)
+        }
+
+        var outboundHealthy = true
+        ProcessSocketInspector.forEachTCPSocket(pid: pid) { tcpInfo in
+            if tcpInfo.tcpsi_state == TSI_S_LISTEN {
+                let boundPort = UInt16(bigEndian: UInt16(truncatingIfNeeded: tcpInfo.tcpsi_ini.insi_lport))
+                remainingPorts.remove(boundPort)
+                return false
+            }
+            if tcpInfo.tcpsi_state == TSI_S_ESTABLISHED {
+                if !isEstablishedSocketOutboundValid(
+                    ini: tcpInfo.tcpsi_ini,
+                    resolvedAddrs: resolvedAddrs,
+                    ignoreLoopback: ignoreLoopback
+                ) {
+                    outboundHealthy = false
+                    return true
+                }
+            }
+            return false
+        }
+        return outboundHealthy && remainingPorts.isEmpty
+    }
+
+    private static func isEstablishedSocketOutboundValid(
+        ini: in_sockinfo,
+        resolvedAddrs: () -> (ipv4: Set<UInt32>, ipv6: Set<[UInt8]>),
+        ignoreLoopback: Bool
+    ) -> Bool {
+        if (ini.insi_vflag & UInt8(INI_IPV6)) != 0 {
+            let addr6 = normalizedIPv6Bytes(ini.insi_laddr.ina_6)
+            if isIPv6Unspecified(addr6) || (ignoreLoopback && isIPv6Loopback(addr6)) { return true }
+            let (valid4, valid6) = resolvedAddrs()
+            if let mapped4 = ipv4FromMappedIPv6(addr6) {
+                if ignoreLoopback && isIPv4Loopback(mapped4) { return true }
+                return valid4.contains(mapped4) || valid6.contains(addr6)
+            }
+            return valid6.contains(addr6)
+        } else if (ini.insi_vflag & UInt8(INI_IPV4)) != 0 {
+            let addr4 = ini.insi_laddr.ina_46.i46a_addr4.s_addr
+            if addr4 == 0 || (ignoreLoopback && isIPv4Loopback(addr4)) { return true }
+            return resolvedAddrs().ipv4.contains(addr4)
+        }
+        return true
     }
 
     private static func orphanSSHArgv(for pid: pid_t, currentUID: uid_t) -> [String]? {

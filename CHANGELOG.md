@@ -8,9 +8,14 @@ All notable changes to TunnelBar are documented here. This project follows Seman
 
 - Optional `--sign-identity <id>` flag in `scripts/build_app.sh` (defaults to `-` for ad hoc signing; non-`-` values sign nested `TunnelBar_TunnelBar.bundle` and `TunnelBar.app` with `--options runtime --timestamp` for future Apple notarization).
 - Post-release `update-homebrew-tap` job in `.github/workflows/release.yml` that renders `Casks/tunnelbar.rb` with `scripts/render_homebrew_cask.sh`, validates Ruby syntax with `ruby -c`, and commits and pushes updates to `<owner>/homebrew-tap` using a fine-grained `HOMEBREW_TAP_TOKEN` secret without persisted credentials (skips cleanly with a log notice when unset).
+- Schema v3 domain model (`AppConfig.currentSchemaVersion = 3`) with `ForwardKind` (`.local`, `.dynamic`, and reserved `.remote`), `ForwardRule`, `TunnelConfig.group`, `TunnelConfig.rules`, `GlobalShortcut`, and `GlobalConfig.notifyOnTunnelEvents`, plus lossless v1/v2 flat-port decoding and one-time `0o600` symlink-safe `.v2.bak` backup before the first v3 save.
+- Multi-rule `-L` and local dynamic SOCKS5 `-D` OpenSSH argument generation and validation (`InvalidConfigReason.emptyRules`, `InvalidConfigReason.unsupportedForwardType`, intra-tunnel and cross-tunnel duplicate local port detection, and localized `en` / `zh-Hans` messages).
+- Single-pass multi-port `SocketReadinessProbe.isListening(pid:localPorts:)`, `PortInspector.isHealthy(pid:localPorts:)`, `PortInspector.preflightLocalPorts(_:excludingPIDs:)`, `PortInspector.detectPortShadowing(ports:excludingPIDs:)`, and `PortInspector.nextAvailableLocalPort(startingAfter:excluding:)`.
+- Data-driven group batch controls (`connectGroup(_:)`, `disconnectGroup(_:)`, `canConnectGroup(_:)`, `canDisconnectGroup(_:)`) on `TunnelStore` with same-host 60ms stagger, plus multi-port `StderrClassifier.classify` and `.dynamic`-safe `detectRemoteTargetRefused`.
 
 ### Changed
 
+- Updated `AGENTS.md` and `docs/design/architecture.md` for Schema v3, local `-D` SOCKS5 support, multi-rule forwarding, and group batch controls.
 - Updated `docs/design/compatibility-and-distribution.md` to document automated Stage 1 Homebrew Tap updates and the `--sign-identity` signing hook.
 
 ## [1.0.0] - 2026-12-21

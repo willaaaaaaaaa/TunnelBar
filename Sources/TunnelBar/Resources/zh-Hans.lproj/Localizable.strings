@@ -180,6 +180,8 @@
 
 "error.config.empty_host" = "主机地址不能为空。";
 "error.config.empty_ports" = "请填写本地端口和远端端口。";
+"error.config.empty_rules" = "至少需要配置一条端口转发规则。";
+"error.config.unsupported_forward_type" = "暂不支持远端端口转发（-R）。";
 "error.config.invalid_characters" = "主机、用户名或绑定地址包含非法字符或以 '-' 开头。";
 "error.config.invalid_port" = "端口 %1$lld 超出有效范围（1–65535）。";
 "error.config.duplicate_local_port" = "本地端口 %1$lld 已被“%2$@”占用。";

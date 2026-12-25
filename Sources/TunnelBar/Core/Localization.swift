@@ -148,6 +148,8 @@ final class Localizer {
         switch reason {
         case .emptyHost: self("error.config.empty_host")
         case .emptyPorts: self("error.config.empty_ports")
+        case .emptyRules: self("error.config.empty_rules")
+        case .unsupportedForwardType: self("error.config.unsupported_forward_type")
         case .invalidCharactersInTarget: self("error.config.invalid_characters")
         case let .invalidPort(port): self("error.config.invalid_port", Int64(port))
         case let .duplicateLocalPort(port, otherTunnelName):

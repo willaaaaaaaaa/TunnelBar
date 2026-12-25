@@ -16,8 +16,7 @@ enum SSHCommandBuilder: Sendable {
         if !trimmedUser.isEmpty, hasInvalidTargetSyntax(raw: user, trimmed: trimmedUser, forbidAtSign: true) {
             return .invalidCharactersInTarget
         }
-        let trimmedBind = remoteBindAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedBind.isEmpty, containsWhitespaceOrControl(trimmedBind) || trimmedBind.hasPrefix("-") {
+        if hasInvalidRemoteBindAddress(remoteBindAddress) {
             return .invalidCharactersInTarget
         }
         return nil
@@ -35,15 +34,38 @@ enum SSHCommandBuilder: Sendable {
         if let syntaxError = validateTargetSyntax(
             host: tunnel.host,
             user: tunnel.user,
-            remoteBindAddress: tunnel.remoteBindAddress
+            remoteBindAddress: ""
         ) {
             return syntaxError
         }
-        for port in [tunnel.localPort, tunnel.remotePort, tunnel.sshPort].compactMap({ $0 }) {
-            if !(1...65_535).contains(port) { return .invalidPort(port) }
+        if tunnel.rules.isEmpty {
+            return .emptyRules
         }
-        if let duplicate = siblings.first(where: { $0.id != tunnel.id && $0.localPort == tunnel.localPort }) {
-            return .duplicateLocalPort(port: tunnel.localPort, otherTunnelName: duplicate.name)
+        for rule in tunnel.rules {
+            switch rule.kind {
+            case let .local(localPort, remoteBindAddress, remotePort):
+                if hasInvalidRemoteBindAddress(remoteBindAddress) {
+                    return .invalidCharactersInTarget
+                }
+                if !(1...65_535).contains(localPort) { return .invalidPort(localPort) }
+                if !(1...65_535).contains(remotePort) { return .invalidPort(remotePort) }
+            case let .dynamic(localPort):
+                if !(1...65_535).contains(localPort) { return .invalidPort(localPort) }
+            case .remote:
+                return .unsupportedForwardType
+            }
+        }
+        if let sshPort = tunnel.sshPort, !(1...65_535).contains(sshPort) {
+            return .invalidPort(sshPort)
+        }
+        var seenLocalPorts: Set<Int> = []
+        for port in tunnel.locallyBoundPorts {
+            if !seenLocalPorts.insert(port).inserted {
+                return .duplicateLocalPort(port: port, otherTunnelName: tunnel.name)
+            }
+            if let duplicate = siblings.first(where: { $0.id != tunnel.id && $0.locallyBoundPorts.contains(port) }) {
+                return .duplicateLocalPort(port: port, otherTunnelName: duplicate.name)
+            }
         }
         switch tunnel.authMethod {
         case .key:
@@ -62,9 +84,18 @@ enum SSHCommandBuilder: Sendable {
         global: GlobalConfig,
         includeOwnershipMarker: Bool = true
     ) -> [String] {
-        var args = [
-            "-n", "-N",
-            "-L", "127.0.0.1:\(tunnel.localPort):\(tunnel.bracketedRemoteBindAddress):\(tunnel.remotePort)",
+        var args = ["-n", "-N"]
+        for rule in tunnel.rules {
+            switch rule.kind {
+            case let .local(localPort, _, remotePort):
+                args += ["-L", "127.0.0.1:\(localPort):\(rule.bracketedRemoteBindAddress):\(remotePort)"]
+            case let .dynamic(localPort):
+                args += ["-D", "127.0.0.1:\(localPort)"]
+            case .remote:
+                continue
+            }
+        }
+        args += [
             "-o", "ClearAllForwardings=no",
             "-o", "PermitLocalCommand=no",
             "-o", "ControlMaster=no",
@@ -116,6 +147,14 @@ enum SSHCommandBuilder: Sendable {
             args.removeSubrange(idx...(idx + 1))
         }
         return ([sshExecutablePath] + args).map(shellQuote).joined(separator: " ")
+    }
+
+    private static func hasInvalidRemoteBindAddress(_ remoteBindAddress: String) -> Bool {
+        if remoteBindAddress.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return true
+        }
+        let trimmed = remoteBindAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && (containsWhitespaceOrControl(trimmed) || trimmed.hasPrefix("-"))
     }
 
     private static func hasInvalidTargetSyntax(raw: String, trimmed: String, forbidAtSign: Bool) -> Bool {

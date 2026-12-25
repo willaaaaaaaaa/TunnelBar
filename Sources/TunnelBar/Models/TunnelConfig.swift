@@ -29,6 +29,11 @@ enum SSHAuthMethod: String, Codable, CaseIterable, Equatable, Sendable {
     }
 }
 
+struct GlobalShortcut: Codable, Equatable, Hashable, Sendable {
+    var keyCode: UInt32
+    var carbonModifiers: UInt32
+}
+
 struct GlobalConfig: Codable, Equatable, Sendable {
     var appLanguage: AppLanguage
     var showMenuBarCount: Bool
@@ -42,6 +47,8 @@ struct GlobalConfig: Codable, Equatable, Sendable {
     var serverAliveCountMax: Int
     var autoCheckForUpdates: Bool
     var probeConnectionQuality: Bool
+    var notifyOnTunnelEvents: Bool
+    var globalShortcut: GlobalShortcut?
 
     init(
         appLanguage: AppLanguage = .english,
@@ -55,7 +62,9 @@ struct GlobalConfig: Codable, Equatable, Sendable {
         serverAliveInterval: Int = 30,
         serverAliveCountMax: Int = 3,
         autoCheckForUpdates: Bool = false,
-        probeConnectionQuality: Bool = false
+        probeConnectionQuality: Bool = false,
+        notifyOnTunnelEvents: Bool = false,
+        globalShortcut: GlobalShortcut? = nil
     ) {
         self.appLanguage = appLanguage
         self.showMenuBarCount = showMenuBarCount
@@ -70,6 +79,8 @@ struct GlobalConfig: Codable, Equatable, Sendable {
         self.serverAliveCountMax = Self.clamp(serverAliveCountMax, to: 1...10)
         self.autoCheckForUpdates = autoCheckForUpdates
         self.probeConnectionQuality = probeConnectionQuality
+        self.notifyOnTunnelEvents = notifyOnTunnelEvents
+        self.globalShortcut = globalShortcut
     }
 
     init(from decoder: Decoder) throws {
@@ -86,7 +97,9 @@ struct GlobalConfig: Codable, Equatable, Sendable {
             serverAliveInterval: try c.decodeOrDefault(.serverAliveInterval, default: 30),
             serverAliveCountMax: try c.decodeOrDefault(.serverAliveCountMax, default: 3),
             autoCheckForUpdates: try c.decodeOrDefault(.autoCheckForUpdates, default: false),
-            probeConnectionQuality: try c.decodeOrDefault(.probeConnectionQuality, default: false)
+            probeConnectionQuality: try c.decodeOrDefault(.probeConnectionQuality, default: false),
+            notifyOnTunnelEvents: try c.decodeOrDefault(.notifyOnTunnelEvents, default: false),
+            globalShortcut: try c.decodeIfPresent(GlobalShortcut.self, forKey: .globalShortcut)
         )
     }
 
@@ -99,27 +112,281 @@ struct GlobalConfig: Codable, Equatable, Sendable {
     }
 }
 
-struct TunnelConfig: Identifiable, Equatable, Sendable {
-    var id: UUID = UUID()
-    var name: String = ""
-    var host: String = ""
-    var sshPort: Int? = nil
-    var user: String = ""
-    var authMethod: SSHAuthMethod = .key
-    var sshKeyPath: String = ""
-    var remotePort: Int = 8080
-    var localPort: Int = 8080
-    var remoteBindAddress: String = "127.0.0.1"
-    var enabled: Bool = false
-    var autoReconnect: Bool? = nil
-    var probeConnectionQuality: Bool? = nil
+enum ForwardKind: Equatable, Hashable, Sendable {
+    case local(localPort: Int, remoteBindAddress: String, remotePort: Int)
+    case dynamic(localPort: Int)
+    case remote(remoteBindAddress: String, remotePort: Int, localTargetHost: String, localTargetPort: Int)
+}
+
+struct ForwardRule: Identifiable, Equatable, Hashable, Sendable {
+    var id: UUID
+    var label: String
+    var kind: ForwardKind
+
+    init(id: UUID = UUID(), label: String = "", kind: ForwardKind) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+    }
+
+    var localBoundPort: Int? {
+        switch kind {
+        case let .local(localPort, _, _): localPort
+        case let .dynamic(localPort): localPort
+        case .remote: nil
+        }
+    }
+
+    var primaryRemotePort: Int? {
+        switch kind {
+        case let .local(_, _, remotePort): remotePort
+        case .dynamic: nil
+        case let .remote(_, remotePort, _, _): remotePort
+        }
+    }
 
     var bracketedRemoteBindAddress: String {
-        let trimmed = remoteBindAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        let address = trimmed.isEmpty ? "127.0.0.1" : trimmed
-        return (address.contains(":") && !(address.hasPrefix("[") && address.hasSuffix("]")))
-            ? "[\(address)]"
-            : address
+        switch kind {
+        case let .local(_, remoteBindAddress, _), let .remote(remoteBindAddress, _, _, _):
+            let trimmed = remoteBindAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+            let address = trimmed.isEmpty ? "127.0.0.1" : trimmed
+            return (address.contains(":") && !(address.hasPrefix("[") && address.hasSuffix("]")))
+                ? "[\(address)]"
+                : address
+        case .dynamic:
+            return "127.0.0.1"
+        }
+    }
+
+    var localEndpointURL: URL? {
+        switch kind {
+        case let .local(localPort, _, _):
+            (1...65_535).contains(localPort) ? URL(string: "http://127.0.0.1:\(localPort)") : nil
+        case let .dynamic(localPort):
+            (1...65_535).contains(localPort) ? URL(string: "socks5h://127.0.0.1:\(localPort)") : nil
+        case .remote:
+            nil
+        }
+    }
+
+    var isDynamic: Bool {
+        if case .dynamic = kind { return true }
+        return false
+    }
+
+    var isLocal: Bool {
+        if case .local = kind { return true }
+        return false
+    }
+}
+
+extension ForwardRule: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, label, type
+        case localPort, remoteBindAddress, remotePort
+        case localTargetHost, localTargetPort
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeOrDefault(.id, default: UUID())
+        self.label = try c.decodeOrDefault(.label, default: "")
+        let rawType = try c.decode(String.self, forKey: .type)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch rawType {
+        case "local":
+            let localPort = try c.decode(Int.self, forKey: .localPort)
+            let remoteBindAddress = try c.decodeOrDefault(.remoteBindAddress, default: "127.0.0.1")
+            let remotePort = try c.decode(Int.self, forKey: .remotePort)
+            self.kind = .local(localPort: localPort, remoteBindAddress: remoteBindAddress, remotePort: remotePort)
+        case "dynamic":
+            let localPort = try c.decode(Int.self, forKey: .localPort)
+            self.kind = .dynamic(localPort: localPort)
+        case "remote":
+            let remoteBindAddress = try c.decodeOrDefault(.remoteBindAddress, default: "127.0.0.1")
+            let remotePort = try c.decode(Int.self, forKey: .remotePort)
+            let localTargetHost = try c.decodeOrDefault(.localTargetHost, default: "127.0.0.1")
+            let localTargetPort = try c.decode(Int.self, forKey: .localTargetPort)
+            self.kind = .remote(
+                remoteBindAddress: remoteBindAddress,
+                remotePort: remotePort,
+                localTargetHost: localTargetHost,
+                localTargetPort: localTargetPort
+            )
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .type,
+                in: c,
+                debugDescription: "Unsupported forward rule type: \(rawType)"
+            )
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(label, forKey: .label)
+        switch kind {
+        case let .local(localPort, remoteBindAddress, remotePort):
+            try c.encode("local", forKey: .type)
+            try c.encode(localPort, forKey: .localPort)
+            try c.encode(remoteBindAddress, forKey: .remoteBindAddress)
+            try c.encode(remotePort, forKey: .remotePort)
+        case let .dynamic(localPort):
+            try c.encode("dynamic", forKey: .type)
+            try c.encode(localPort, forKey: .localPort)
+        case let .remote(remoteBindAddress, remotePort, localTargetHost, localTargetPort):
+            try c.encode("remote", forKey: .type)
+            try c.encode(remoteBindAddress, forKey: .remoteBindAddress)
+            try c.encode(remotePort, forKey: .remotePort)
+            try c.encode(localTargetHost, forKey: .localTargetHost)
+            try c.encode(localTargetPort, forKey: .localTargetPort)
+        }
+    }
+}
+
+struct TunnelConfig: Identifiable, Equatable, Sendable {
+    var id: UUID
+    var name: String
+    var group: String
+    var host: String
+    var sshPort: Int?
+    var user: String
+    var authMethod: SSHAuthMethod
+    var sshKeyPath: String
+    var rules: [ForwardRule]
+    var enabled: Bool
+    var autoReconnect: Bool?
+    var probeConnectionQuality: Bool?
+
+    init(
+        id: UUID = UUID(),
+        name: String = "",
+        group: String = "",
+        host: String = "",
+        sshPort: Int? = nil,
+        user: String = "",
+        authMethod: SSHAuthMethod = .key,
+        sshKeyPath: String = "",
+        remotePort: Int = 8080,
+        localPort: Int = 8080,
+        remoteBindAddress: String = "127.0.0.1",
+        enabled: Bool = false,
+        autoReconnect: Bool? = nil,
+        probeConnectionQuality: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.group = group
+        self.host = host
+        self.sshPort = sshPort
+        self.user = user
+        self.authMethod = authMethod
+        self.sshKeyPath = sshKeyPath
+        self.rules = [
+            ForwardRule(kind: .local(localPort: localPort, remoteBindAddress: remoteBindAddress, remotePort: remotePort))
+        ]
+        self.enabled = enabled
+        self.autoReconnect = autoReconnect
+        self.probeConnectionQuality = probeConnectionQuality
+    }
+
+    init(
+        id: UUID = UUID(),
+        name: String = "",
+        group: String = "",
+        host: String = "",
+        sshPort: Int? = nil,
+        user: String = "",
+        authMethod: SSHAuthMethod = .key,
+        sshKeyPath: String = "",
+        rules: [ForwardRule],
+        enabled: Bool = false,
+        autoReconnect: Bool? = nil,
+        probeConnectionQuality: Bool? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.group = group
+        self.host = host
+        self.sshPort = sshPort
+        self.user = user
+        self.authMethod = authMethod
+        self.sshKeyPath = sshKeyPath
+        self.rules = rules
+        self.enabled = enabled
+        self.autoReconnect = autoReconnect
+        self.probeConnectionQuality = probeConnectionQuality
+    }
+
+    var normalizedGroup: String {
+        group.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var locallyBoundPorts: [Int] {
+        rules.compactMap(\.localBoundPort)
+    }
+
+    var isDynamicOnly: Bool {
+        !rules.isEmpty && rules.allSatisfy(\.isDynamic)
+    }
+
+    var localPort: Int {
+        get { rules.first?.localBoundPort ?? 0 }
+        set {
+            guard !rules.isEmpty else {
+                rules = [ForwardRule(kind: .local(localPort: newValue, remoteBindAddress: "127.0.0.1", remotePort: 8080))]
+                return
+            }
+            switch rules[0].kind {
+            case let .local(_, remoteBindAddress, remotePort):
+                rules[0].kind = .local(localPort: newValue, remoteBindAddress: remoteBindAddress, remotePort: remotePort)
+            case .dynamic:
+                rules[0].kind = .dynamic(localPort: newValue)
+            case .remote:
+                break
+            }
+        }
+    }
+
+    var remotePort: Int {
+        get { rules.first(where: { $0.primaryRemotePort != nil })?.primaryRemotePort ?? 0 }
+        set {
+            guard let index = rules.firstIndex(where: \.isLocal) else {
+                if rules.isEmpty {
+                    rules = [ForwardRule(kind: .local(localPort: 8080, remoteBindAddress: "127.0.0.1", remotePort: newValue))]
+                }
+                return
+            }
+            if case let .local(localPort, remoteBindAddress, _) = rules[index].kind {
+                rules[index].kind = .local(localPort: localPort, remoteBindAddress: remoteBindAddress, remotePort: newValue)
+            }
+        }
+    }
+
+    var remoteBindAddress: String {
+        get {
+            guard let localRule = rules.first(where: \.isLocal),
+                  case let .local(_, remoteBindAddress, _) = localRule.kind
+            else { return "127.0.0.1" }
+            return remoteBindAddress
+        }
+        set {
+            guard let index = rules.firstIndex(where: \.isLocal) else {
+                if rules.isEmpty {
+                    rules = [ForwardRule(kind: .local(localPort: 8080, remoteBindAddress: newValue, remotePort: 8080))]
+                }
+                return
+            }
+            if case let .local(localPort, _, remotePort) = rules[index].kind {
+                rules[index].kind = .local(localPort: localPort, remoteBindAddress: newValue, remotePort: remotePort)
+            }
+        }
+    }
+
+    var bracketedRemoteBindAddress: String {
+        rules.first(where: \.isLocal)?.bracketedRemoteBindAddress ?? "127.0.0.1"
     }
 
     var expandedSSHKeyPath: String {
@@ -134,7 +401,7 @@ struct TunnelConfig: Identifiable, Equatable, Sendable {
     }
 
     var localEndpointURL: URL? {
-        (1...65_535).contains(localPort) ? URL(string: "http://127.0.0.1:\(localPort)") : nil
+        rules.first?.localEndpointURL
     }
 
     func isQualityProbeEnabled(global: GlobalConfig) -> Bool {
@@ -147,28 +414,56 @@ struct TunnelConfig: Identifiable, Equatable, Sendable {
             || user != other.user
             || authMethod != other.authMethod
             || sshKeyPath != other.sshKeyPath
-            || remotePort != other.remotePort
-            || localPort != other.localPort
-            || remoteBindAddress != other.remoteBindAddress
+            || rules.map(\.kind) != other.rules.map(\.kind)
     }
 }
 
 extension TunnelConfig: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, group, host, sshPort, user, authMethod, sshKeyPath, rules
+        case enabled, autoReconnect, probeConnectionQuality
+        case localPort, remoteBindAddress, remotePort
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decodeOrDefault(.id, default: UUID())
         self.name = try c.decodeOrDefault(.name, default: "")
+        self.group = try c.decodeOrDefault(.group, default: "")
         self.host = try c.decodeOrDefault(.host, default: "")
         self.sshPort = try c.decodeIfPresent(Int.self, forKey: .sshPort)
         self.user = try c.decodeOrDefault(.user, default: "")
         self.authMethod = SSHAuthMethod.lenient(try c.decodeIfPresent(String.self, forKey: .authMethod))
         self.sshKeyPath = try c.decodeOrDefault(.sshKeyPath, default: "")
-        self.remotePort = try c.decodeOrDefault(.remotePort, default: 8080)
-        self.localPort = try c.decodeOrDefault(.localPort, default: 8080)
-        self.remoteBindAddress = try c.decodeOrDefault(.remoteBindAddress, default: "127.0.0.1")
+        if let decodedRules = try c.decodeIfPresent([ForwardRule].self, forKey: .rules) {
+            self.rules = decodedRules
+        } else {
+            let localPort = try c.decodeOrDefault(.localPort, default: 8080)
+            let remoteBindAddress = try c.decodeOrDefault(.remoteBindAddress, default: "127.0.0.1")
+            let remotePort = try c.decodeOrDefault(.remotePort, default: 8080)
+            self.rules = [
+                ForwardRule(kind: .local(localPort: localPort, remoteBindAddress: remoteBindAddress, remotePort: remotePort))
+            ]
+        }
         self.enabled = try c.decodeOrDefault(.enabled, default: false)
         self.autoReconnect = try c.decodeIfPresent(Bool.self, forKey: .autoReconnect)
         self.probeConnectionQuality = try c.decodeIfPresent(Bool.self, forKey: .probeConnectionQuality)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(group, forKey: .group)
+        try c.encode(host, forKey: .host)
+        try c.encodeIfPresent(sshPort, forKey: .sshPort)
+        try c.encode(user, forKey: .user)
+        try c.encode(authMethod, forKey: .authMethod)
+        try c.encode(sshKeyPath, forKey: .sshKeyPath)
+        try c.encode(rules, forKey: .rules)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encodeIfPresent(autoReconnect, forKey: .autoReconnect)
+        try c.encodeIfPresent(probeConnectionQuality, forKey: .probeConnectionQuality)
     }
 }
 
@@ -216,7 +511,7 @@ private struct LossyAppConfigEnvelope: Decodable {
 }
 
 struct AppConfig: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 2
+    static let currentSchemaVersion = 3
 
     var version: Int = AppConfig.currentSchemaVersion
     var tunnels: [TunnelConfig] = []

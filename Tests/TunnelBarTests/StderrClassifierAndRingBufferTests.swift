@@ -246,4 +246,55 @@ final class StderrClassifierAndRingBufferTests: XCTestCase {
             )
         )
     }
+
+    func testMultiPortClassifierIdentifiesExactConflictingPortAndIgnoresDynamicRemoteRefused() {
+        let ports = [15432, 16379, 1080]
+
+        let secondPortConflict = StderrClassifier.classify(
+            stderrSlice: "bind [127.0.0.1]:16379: Address already in use\nchannel_setup_fwd_listener_tcpip: cannot listen to port: 16379\nCould not request local forwarding.\n",
+            exitCode: 255,
+            phase: .connecting,
+            localPorts: ports
+        )
+        XCTAssertEqual(secondPortConflict, .localPortInUse(port: 16379, pid: nil, processName: nil))
+
+        let dynamicBindOnlyConflict = StderrClassifier.classify(
+            stderrSlice: "bind 127.0.0.1:1080: Address already in use\n",
+            exitCode: 255,
+            phase: .connecting,
+            localPorts: ports
+        )
+        XCTAssertEqual(dynamicBindOnlyConflict, .localPortInUse(port: 1080, pid: nil, processName: nil))
+
+        let foreignConfigConflict = StderrClassifier.classify(
+            stderrSlice: "bind [127.0.0.1]:29999: Address already in use\n",
+            exitCode: 255,
+            phase: .connecting,
+            localPorts: ports
+        )
+        XCTAssertEqual(foreignConfigConflict, .sshConfigForwardConflict(port: 29999))
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let dynamicOnlyRules = [ForwardRule(kind: .dynamic(localPort: 1080))]
+        XCTAssertNil(
+            StderrClassifier.detectRemoteTargetRefused(
+                in: "channel 4: open failed: connect failed: Connection refused\n",
+                rules: dynamicOnlyRules,
+                now: now
+            )
+        )
+
+        let mixedRules = [
+            ForwardRule(kind: .dynamic(localPort: 1080)),
+            ForwardRule(kind: .local(localPort: 15432, remoteBindAddress: "::1", remotePort: 5432)),
+        ]
+        XCTAssertEqual(
+            StderrClassifier.detectRemoteTargetRefused(
+                in: "channel 4: open failed: connect failed: Connection refused\n",
+                rules: mixedRules,
+                now: now
+            ),
+            .remoteTargetRefused(remoteHost: "[::1]", remotePort: 5432, lastSeenAt: now)
+        )
+    }
 }

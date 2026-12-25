@@ -429,6 +429,161 @@ final class SocketReadinessAndPortInspectorTests: XCTestCase {
         ))
     }
 
+    func testMultiPortSocketReadinessProbeRequiresAllSequentiallyBoundPorts() throws {
+        let script = """
+        import socket, sys, time
+        socks = []
+        ports = []
+        for _ in range(3):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(('127.0.0.1', 0))
+            socks.append(s)
+            ports.append(str(s.getsockname()[1]))
+        print(','.join(ports), flush=True)
+        for idx, s in enumerate(socks):
+            line = sys.stdin.readline()
+            if not line:
+                break
+            s.listen(1)
+            print(f'listening:{idx + 1}', flush=True)
+        time.sleep(30)
+        """
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-c", script]
+        let outPipe = Pipe()
+        let inPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardInput = inPipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer {
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+            }
+        }
+
+        func readLine() throws -> String {
+            let handle = outPipe.fileHandleForReading
+            var lineData = Data()
+            while true {
+                let chunk = handle.readData(ofLength: 1)
+                if chunk.isEmpty { break }
+                lineData.append(chunk)
+                if chunk.first == UInt8(ascii: "\n") { break }
+            }
+            return String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let pid = process.processIdentifier
+        let parsedPorts = try readLine().split(separator: ",").compactMap { Int($0) }
+        XCTAssertEqual(parsedPorts.count, 3)
+        let (port1, port2, port3) = (parsedPorts[0], parsedPorts[1], parsedPorts[2])
+
+        XCTAssertFalse(SocketReadinessProbe.isListening(pid: pid, localPorts: []))
+        XCTAssertFalse(SocketReadinessProbe.isListening(pid: pid, localPorts: [port1]))
+        XCTAssertFalse(SocketReadinessProbe.isListening(pid: pid, localPorts: [port1, port2, port3]))
+
+        inPipe.fileHandleForWriting.write(Data("1\n".utf8))
+        XCTAssertEqual(try readLine(), "listening:1")
+        XCTAssertTrue(SocketReadinessProbe.isListening(pid: pid, localPorts: [port1]))
+        XCTAssertFalse(SocketReadinessProbe.isListening(pid: pid, localPorts: [port1, port2, port3]))
+
+        inPipe.fileHandleForWriting.write(Data("2\n".utf8))
+        XCTAssertEqual(try readLine(), "listening:2")
+        XCTAssertTrue(SocketReadinessProbe.isListening(pid: pid, localPorts: [port1, port2]))
+        XCTAssertFalse(SocketReadinessProbe.isListening(pid: pid, localPorts: [port1, port2, port3]))
+
+        inPipe.fileHandleForWriting.write(Data("3\n".utf8))
+        XCTAssertEqual(try readLine(), "listening:3")
+        XCTAssertTrue(SocketReadinessProbe.isListening(pid: pid, localPorts: [port1, port2, port3]))
+        XCTAssertTrue(SocketReadinessProbe.isListening(pid: pid, localPorts: [port1, port1, port2, port3]))
+        XCTAssertFalse(SocketReadinessProbe.isListening(pid: pid, localPorts: [port1, port2, port3, 0]))
+
+        let extraPort = try XCTUnwrap(
+            PortInspector.nextAvailableLocalPort(startingAfter: 48_000, excluding: Set(parsedPorts))
+        )
+        XCTAssertTrue(PortInspector.isHealthy(pid: pid, localPorts: [port1, port2, port3], activeIPv4: [], activeIPv6: []))
+        XCTAssertFalse(PortInspector.isHealthy(pid: pid, localPorts: [port1, port2, extraPort], activeIPv4: [], activeIPv6: []))
+        XCTAssertFalse(PortInspector.isHealthy(pid: pid, localPorts: [], activeIPv4: [], activeIPv6: []))
+    }
+
+    func testPreflightLocalPortsNextAvailableLocalPortAndMultiPortShadowing() async throws {
+        let (busyProc, busyPort) = try spawnPythonListener(ipv6: false, bindHost: "127.0.0.1")
+        defer {
+            if busyProc.isRunning {
+                busyProc.terminate()
+                busyProc.waitUntilExit()
+            }
+        }
+
+        let freePort1 = try XCTUnwrap(PortInspector.nextAvailableLocalPort(startingAfter: 49_000, excluding: [busyPort]))
+        let freePort2 = try XCTUnwrap(PortInspector.nextAvailableLocalPort(startingAfter: freePort1, excluding: [busyPort, freePort1]))
+
+        let allFree = await PortInspector.preflightLocalPorts([freePort1, freePort2], excludingPIDs: [])
+        XCTAssertEqual(allFree.result, .available)
+
+        let secondBusy = await PortInspector.preflightLocalPorts([freePort1, busyPort, freePort2], excludingPIDs: [])
+        XCTAssertEqual(secondBusy.port, busyPort)
+        if case let .inUseByForeign(pid, _) = secondBusy.result {
+            XCTAssertEqual(pid, busyProc.processIdentifier)
+        } else {
+            XCTFail("Expected .inUseByForeign on port \(busyPort), got \(secondBusy)")
+        }
+
+        let suggestedAroundBusy = PortInspector.nextAvailableLocalPort(startingAfter: busyPort - 1, excluding: [])
+        XCTAssertNotNil(suggestedAroundBusy)
+        XCTAssertNotEqual(suggestedAroundBusy, busyPort)
+
+        XCTAssertEqual(
+            PortInspector.nextAvailableLocalPort(
+                startingAfter: 15_432,
+                excluding: [15_433, 15_434],
+                bindCheck: { $0 == 15_435 ? .inUse : .available }
+            ),
+            15_436
+        )
+        XCTAssertEqual(
+            PortInspector.nextAvailableLocalPort(
+                startingAfter: 65_535,
+                excluding: [1_024],
+                bindCheck: { _ in .available }
+            ),
+            1_025
+        )
+        XCTAssertEqual(
+            PortInspector.nextAvailableLocalPort(
+                startingAfter: 80,
+                excluding: [],
+                bindCheck: { _ in .available }
+            ),
+            1_024
+        )
+        XCTAssertNil(
+            PortInspector.nextAvailableLocalPort(
+                startingAfter: 8_080,
+                excluding: [],
+                bindCheck: { _ in .inUse }
+            )
+        )
+
+        let (wildcardProc, wildcardPort) = try spawnPythonListener(ipv6: false, bindHost: "0.0.0.0")
+        defer {
+            if wildcardProc.isRunning {
+                wildcardProc.terminate()
+                wildcardProc.waitUntilExit()
+            }
+        }
+
+        let multiShadow = await PortInspector.detectPortShadowing(ports: [freePort1, wildcardPort], excludingPIDs: [])
+        XCTAssertEqual(multiShadow?.port, wildcardPort)
+        XCTAssertEqual(multiShadow?.info.pid, wildcardProc.processIdentifier)
+        XCTAssertEqual(multiShadow?.info.listenAddress, "0.0.0.0:\(wildcardPort)")
+    }
+
     private func makeSyntheticProcArgs2(execPath: String, argv: [String], envp: [String]) -> [UInt8] {
         var bytes: [UInt8] = []
         var argc = Int32(argv.count)

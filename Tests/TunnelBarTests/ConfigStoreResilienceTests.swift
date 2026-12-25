@@ -108,9 +108,187 @@ final class ConfigStoreResilienceTests: XCTestCase {
         store.updateGlobal(updatedGlobal)
 
         let reloaded = io.load()
-        XCTAssertEqual(reloaded.loadedVersion, 2)
+        XCTAssertEqual(reloaded.loadedVersion, AppConfig.currentSchemaVersion)
         XCTAssertEqual(reloaded.config.global.showMenuBarCount, false)
         XCTAssertFalse(reloaded.needsV1Backup)
+        XCTAssertFalse(reloaded.needsV2Backup)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: io.v2BackupURL.path))
+    }
+
+    @MainActor
+    func testV2MigrationToV3CreatesOneTimeV2BackupPreservesSymlinkAndMode0600() throws {
+        let dirA = try makeTempDir("v2linkDir")
+        let dirB = try makeTempDir("v2targetDir")
+        let realTarget = dirB.appendingPathComponent("real-config.json")
+        let symlinkURL = dirA.appendingPathComponent("config.json")
+        let v2JSON = """
+        {
+          "version": 2,
+          "tunnels": [
+            {
+              "id": "22222222-3333-4444-5555-666666666666",
+              "name": "Staging DB",
+              "host": "bastion.example.com",
+              "sshPort": 2222,
+              "user": "ops",
+              "authMethod": "key",
+              "sshKeyPath": "~/.ssh/id_ed25519",
+              "remotePort": 5432,
+              "localPort": 15432,
+              "remoteBindAddress": "127.0.0.1",
+              "enabled": true,
+              "autoReconnect": true,
+              "probeConnectionQuality": true
+            }
+          ],
+          "global": {
+            "appLanguage": "zh-Hans",
+            "showMenuBarCount": true,
+            "autoCheckForUpdates": true,
+            "probeConnectionQuality": false
+          }
+        }
+        """
+        let v2Data = Data(v2JSON.utf8)
+        try v2Data.write(to: realTarget)
+        XCTAssertEqual(Darwin.chmod(realTarget.path, 0o644), 0)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: realTarget)
+
+        let io = ConfigFileIO(fileURL: symlinkURL)
+        let store = ConfigStore(io: io)
+
+        XCTAssertEqual(store.loadState, .writable)
+        XCTAssertEqual(store.config.version, 3)
+        XCTAssertFalse(store.needsV1LeftoverMigration)
+        XCTAssertEqual(store.config.tunnels.count, 1)
+
+        let migrated = try XCTUnwrap(store.config.tunnels.first)
+        XCTAssertEqual(migrated.name, "Staging DB")
+        XCTAssertEqual(migrated.group, "")
+        XCTAssertEqual(migrated.normalizedGroup, "")
+        XCTAssertEqual(migrated.rules.count, 1)
+        XCTAssertEqual(
+            migrated.rules.first?.kind,
+            .local(localPort: 15432, remoteBindAddress: "127.0.0.1", remotePort: 5432)
+        )
+        XCTAssertEqual(store.config.global.appLanguage, .simplifiedChinese)
+        XCTAssertEqual(store.config.global.notifyOnTunnelEvents, false)
+        XCTAssertNil(store.config.global.globalShortcut)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: io.v2BackupURL.path))
+
+        var updatedGlobal = store.config.global
+        updatedGlobal.notifyOnTunnelEvents = true
+        updatedGlobal.globalShortcut = GlobalShortcut(keyCode: 17, carbonModifiers: 768)
+        store.updateGlobal(updatedGlobal)
+
+        var linkStat = stat()
+        XCTAssertEqual(Darwin.lstat(symlinkURL.path, &linkStat), 0)
+        XCTAssertEqual(linkStat.st_mode & S_IFMT, S_IFLNK)
+        XCTAssertEqual(try posixMode(of: realTarget), 0o600)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: io.v2BackupURL.path))
+        XCTAssertEqual(try posixMode(of: io.v2BackupURL), 0o600)
+        XCTAssertEqual(try Data(contentsOf: io.v2BackupURL), v2Data)
+
+        let reloaded = io.load()
+        XCTAssertEqual(reloaded.loadedVersion, 3)
+        XCTAssertFalse(reloaded.needsV2Backup)
+        XCTAssertEqual(reloaded.config.global.notifyOnTunnelEvents, true)
+        XCTAssertEqual(reloaded.config.global.globalShortcut, GlobalShortcut(keyCode: 17, carbonModifiers: 768))
+
+        store.addTunnel(TunnelConfig(name: "Extra", host: "extra.example.com", localPort: 18088))
+        XCTAssertEqual(try Data(contentsOf: io.v2BackupURL), v2Data, ".v2.bak must remain untouched after subsequent saves")
+    }
+
+    @MainActor
+    func testSchemaV3MultiRuleRoundTripPartialRecoveryAndV4ReadOnlyGuard() throws {
+        let dir = try makeTempDir()
+        let configURL = dir.appendingPathComponent("config.json")
+        let io = ConfigFileIO(fileURL: configURL)
+
+        let localRuleID = UUID()
+        let ipv6RuleID = UUID()
+        let dynamicRuleID = UUID()
+        let reservedRemoteID = UUID()
+        let multi = TunnelConfig(
+            name: "Prod Bastion",
+            group: "  Production  ",
+            host: "bastion.prod.example.com",
+            sshPort: 2222,
+            user: "deploy",
+            rules: [
+                ForwardRule(id: localRuleID, label: "Postgres", kind: .local(localPort: 15432, remoteBindAddress: "127.0.0.1", remotePort: 5432)),
+                ForwardRule(id: ipv6RuleID, label: "Redis", kind: .local(localPort: 16379, remoteBindAddress: "::1", remotePort: 6379)),
+                ForwardRule(id: dynamicRuleID, label: "SOCKS5", kind: .dynamic(localPort: 1080)),
+                ForwardRule(id: reservedRemoteID, label: "Reserved", kind: .remote(remoteBindAddress: "0.0.0.0", remotePort: 9000, localTargetHost: "127.0.0.1", localTargetPort: 3000)),
+            ],
+            enabled: true
+        )
+        let global = GlobalConfig(
+            notifyOnTunnelEvents: true,
+            globalShortcut: GlobalShortcut(keyCode: 49, carbonModifiers: 2304)
+        )
+        try io.save(AppConfig(version: 3, tunnels: [multi], global: global))
+
+        let rawText = try String(contentsOf: configURL, encoding: .utf8)
+        XCTAssertTrue(rawText.contains("\"type\" : \"local\""))
+        XCTAssertTrue(rawText.contains("\"type\" : \"dynamic\""))
+        XCTAssertTrue(rawText.contains("\"type\" : \"remote\""))
+        XCTAssertTrue(rawText.contains("\"notifyOnTunnelEvents\" : true"))
+        XCTAssertTrue(rawText.contains("\"globalShortcut\""))
+
+        let reloaded = io.load()
+        XCTAssertEqual(reloaded.loadState, .writable)
+        XCTAssertEqual(reloaded.loadedVersion, 3)
+        let decoded = try XCTUnwrap(reloaded.config.tunnels.first)
+        XCTAssertEqual(decoded, multi)
+        XCTAssertEqual(decoded.normalizedGroup, "Production")
+        XCTAssertEqual(decoded.locallyBoundPorts, [15432, 16379, 1080])
+        XCTAssertEqual(reloaded.config.global.notifyOnTunnelEvents, true)
+        XCTAssertEqual(reloaded.config.global.globalShortcut, GlobalShortcut(keyCode: 49, carbonModifiers: 2304))
+
+        let partialV3URL = dir.appendingPathComponent("partial-v3.json")
+        let partialV3JSON = """
+        {
+          "version": 3,
+          "tunnels": [
+            {
+              "name": "Valid Dynamic",
+              "group": "Proxy",
+              "host": "proxy.example.com",
+              "rules": [{ "type": "dynamic", "localPort": 1080 }]
+            },
+            {
+              "name": "Corrupt Rule",
+              "host": "bad.example.com",
+              "rules": [{ "type": "unknown-kind", "localPort": 9999 }]
+            }
+          ]
+        }
+        """
+        try Data(partialV3JSON.utf8).write(to: partialV3URL)
+        let partialStore = ConfigStore(io: ConfigFileIO(fileURL: partialV3URL))
+        guard case let .partialRecovery(droppedCount, _) = partialStore.loadState else {
+            return XCTFail("Expected .partialRecovery for invalid v3 rule type, got \(partialStore.loadState)")
+        }
+        XCTAssertEqual(droppedCount, 1)
+        XCTAssertEqual(partialStore.config.tunnels.map(\.name), ["Valid Dynamic"])
+        XCTAssertTrue(partialStore.config.tunnels.first?.isDynamicOnly == true)
+
+        let v4URL = dir.appendingPathComponent("v4.json")
+        let v4Data = Data("""
+        {
+          "version": 4,
+          "tunnels": [
+            { "name": "Future", "host": "future.example.com", "rules": [{ "type": "dynamic", "localPort": 1081 }] }
+          ]
+        }
+        """.utf8)
+        try v4Data.write(to: v4URL)
+        let v4Store = ConfigStore(io: ConfigFileIO(fileURL: v4URL))
+        XCTAssertEqual(v4Store.loadState, .readOnlyNewerSchema(version: 4))
+        XCTAssertTrue(v4Store.isReadOnly)
+        v4Store.addTunnel(TunnelConfig(name: "Blocked", host: "blocked.example.com"))
+        XCTAssertEqual(try Data(contentsOf: v4URL), v4Data)
     }
 
     func testLenientAppLanguageDecoding() {
@@ -222,7 +400,7 @@ final class ConfigStoreResilienceTests: XCTestCase {
 
         let reloaded = ConfigFileIO(fileURL: configURL).load()
         XCTAssertEqual(reloaded.loadState, .writable)
-        XCTAssertEqual(reloaded.loadedVersion, 2)
+        XCTAssertEqual(reloaded.loadedVersion, AppConfig.currentSchemaVersion)
     }
 
     func testAtomicSaveFixes0644PermissionsAndPreservesSymlinkTarget() throws {
