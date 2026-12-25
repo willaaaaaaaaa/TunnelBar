@@ -132,7 +132,11 @@ struct ConfigBannerView: View {
         }
         .padding(.horizontal, compact ? 10 : 14)
         .padding(.vertical, compact ? 8 : 10)
-        .roundedCardSurface(cornerRadius: compact ? 8 : 10, fill: tint.opacity(0.11), border: tint.opacity(0.28))
+        .recessedWellSurface(
+            cornerRadius: compact ? 8 : 10,
+            tintOverlay: tint.opacity(0.11),
+            borderTint: tint.opacity(0.32)
+        )
     }
 
     private func revealInFinder(_ url: URL) {

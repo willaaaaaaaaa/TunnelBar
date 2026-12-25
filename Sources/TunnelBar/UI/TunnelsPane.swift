@@ -16,13 +16,16 @@ private struct SSHImportSheetPresentation: Identifiable {
 
 struct TunnelsPane: View {
     @Environment(Localizer.self) private var localizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let workspaceModel: TunnelWorkspaceModel
     @State private var pendingDeleteID: UUID?
     @State private var importSheet: SSHImportSheetPresentation?
+    @State private var sidebarFilter = ""
 
     private var store: TunnelStore { workspaceModel.store }
     private var configStore: ConfigStore { workspaceModel.configStore }
+    private var hasActiveFilter: Bool { !sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private var pendingDeleteName: String {
         guard let id = pendingDeleteID, let item = store.item(for: id) else { return localizer("tunnel.untitled") }
@@ -36,7 +39,7 @@ struct TunnelsPane: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: 220)
+            sidebar.frame(width: 228)
             Divider()
             inspector.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -68,57 +71,73 @@ struct TunnelsPane: View {
     }
 
     private var sidebar: some View {
-        VStack(spacing: 0) {
+        let sections = TunnelListGrouping.sections(from: store.items, query: sidebarFilter)
+
+        return VStack(spacing: 0) {
+            if store.items.count > MenuBarPopoverView.inlineCardLimit || !sidebarFilter.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        "",
+                        text: $sidebarFilter,
+                        prompt: Text(verbatim: localizer("tunnels.sidebar.search_placeholder")).foregroundStyle(.tertiary)
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5))
+                    if !sidebarFilter.isEmpty {
+                        Button { sidebarFilter = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(localizer("popover.search.clear"))
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .recessedWellSurface(cornerRadius: 6.5)
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+            }
+
             ScrollView(.vertical) {
                 LazyVStack(spacing: 3) {
-                    ForEach(store.items) { item in
-                        let draft = workspaceModel.drafts[item.id]
-                        let displayName = TunnelStatusFormatter.displayName(
-                            name: draft?.name ?? item.config.name,
-                            host: draft?.host ?? item.config.host,
-                            remotePort: draft?.primaryRemotePort ?? item.config.remotePort,
-                            localizer: localizer
-                        )
-                        let subtitle = draft.map { sidebarSubtitle(rules: $0.rules, host: $0.host) }
-                            ?? sidebarSubtitle(config: item.config)
-                        SidebarRowChrome(
-                            title: displayName,
-                            subtitle: subtitle,
-                            isSelected: workspaceModel.selectedTunnelID == item.id,
-                            showsDirtyDot: workspaceModel.isDirty(id: item.id),
-                            onSelect: { workspaceModel.selectTunnel(id: item.id) },
-                            icon: { StatusGlyph(state: item.state, isAnimated: workspaceModel.isSettingsWindowVisible, size: 12) },
-                            menu: {
-                                Button { store.toggle(id: item.id) } label: {
-                                    Text(verbatim: localizer(item.state.isRunningOrPending ? "popover.row.disconnect" : "popover.row.connect"))
+                    ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
+                        if section.isNamedGroup {
+                            let isCollapsed = !hasActiveFilter && workspaceModel.isGroupCollapsed(section.name)
+                            SidebarGroupHeaderRow(
+                                section: section,
+                                isCollapsed: isCollapsed,
+                                canConnect: store.canConnectGroup(section.name),
+                                canDisconnect: store.canDisconnectGroup(section.name),
+                                onToggleCollapse: {
+                                    if reduceMotion {
+                                        workspaceModel.toggleGroupCollapsed(section.name)
+                                    } else {
+                                        withAnimation(.spring(duration: 0.20, bounce: 0)) {
+                                            workspaceModel.toggleGroupCollapsed(section.name)
+                                        }
+                                    }
+                                },
+                                onConnectGroup: { store.connectGroup(section.name) },
+                                onDisconnectGroup: { store.disconnectGroup(section.name) }
+                            )
+                            .padding(.top, sectionIndex == 0 ? 0 : 6)
+
+                            if !isCollapsed {
+                                ForEach(section.items) { item in
+                                    sidebarRow(for: item)
                                 }
-                                Divider()
-                                Button {
-                                    let sourceName = TunnelStatusFormatter.displayName(
-                                        name: item.config.name,
-                                        host: item.config.host,
-                                        remotePort: item.config.remotePort,
-                                        localizer: localizer
-                                    )
-                                    workspaceModel.duplicateTunnel(id: item.id, copiedName: localizer("tunnels.copy_suffix", sourceName))
-                                } label: {
-                                    Text(verbatim: localizer("tunnels.duplicate"))
-                                }
-                                .disabled(configStore.isReadOnly)
-                                Button {
-                                    TunnelStatusFormatter.copyToPasteboard(
-                                        SSHCommandBuilder.displayCommand(for: item.config, global: configStore.config.global)
-                                    )
-                                } label: {
-                                    Text(verbatim: localizer("popover.row.copy_ssh"))
-                                }
-                                Divider()
-                                Button(role: .destructive) { pendingDeleteID = item.id } label: {
-                                    Text(verbatim: localizer("tunnels.delete_short"))
-                                }
-                                .disabled(configStore.isReadOnly)
                             }
-                        )
+                        } else {
+                            ForEach(section.items) { item in
+                                sidebarRow(for: item)
+                            }
+                        }
                     }
 
                     if let staged = workspaceModel.stagedNewDraft {
@@ -159,6 +178,56 @@ struct TunnelsPane: View {
             sidebarFooter
         }
         .background(VisualEffectView(material: .sidebar, blendingMode: .behindWindow))
+    }
+
+    private func sidebarRow(for item: TunnelItem) -> some View {
+        let draft = workspaceModel.drafts[item.id]
+        let displayName = TunnelStatusFormatter.displayName(
+            name: draft?.name ?? item.config.name,
+            host: draft?.host ?? item.config.host,
+            remotePort: draft?.primaryRemotePort ?? item.config.remotePort,
+            localizer: localizer
+        )
+        let subtitle = draft.map { sidebarSubtitle(rules: $0.rules, host: $0.host) }
+            ?? sidebarSubtitle(config: item.config)
+        return SidebarRowChrome(
+            title: displayName,
+            subtitle: subtitle,
+            isSelected: workspaceModel.selectedTunnelID == item.id,
+            showsDirtyDot: workspaceModel.isDirty(id: item.id),
+            onSelect: { workspaceModel.selectTunnel(id: item.id) },
+            icon: { StatusGlyph(state: item.state, isAnimated: workspaceModel.isSettingsWindowVisible, size: 12) },
+            menu: {
+                Button { store.toggle(id: item.id) } label: {
+                    Text(verbatim: localizer(item.state.isRunningOrPending ? "popover.row.disconnect" : "popover.row.connect"))
+                }
+                Divider()
+                Button {
+                    let sourceName = TunnelStatusFormatter.displayName(
+                        name: item.config.name,
+                        host: item.config.host,
+                        remotePort: item.config.remotePort,
+                        localizer: localizer
+                    )
+                    workspaceModel.duplicateTunnel(id: item.id, copiedName: localizer("tunnels.copy_suffix", sourceName))
+                } label: {
+                    Text(verbatim: localizer("tunnels.duplicate"))
+                }
+                .disabled(configStore.isReadOnly)
+                Button {
+                    TunnelStatusFormatter.copyToPasteboard(
+                        SSHCommandBuilder.displayCommand(for: item.config, global: configStore.config.global)
+                    )
+                } label: {
+                    Text(verbatim: localizer("popover.row.copy_ssh"))
+                }
+                Divider()
+                Button(role: .destructive) { pendingDeleteID = item.id } label: {
+                    Text(verbatim: localizer("tunnels.delete_short"))
+                }
+                .disabled(configStore.isReadOnly)
+            }
+        )
     }
 
     private var sidebarFooter: some View {
@@ -269,8 +338,79 @@ struct TunnelsPane: View {
         } else {
             primarySummary = ":— → —"
         }
-        let portsSummary = rules.count > 1 ? "\(primarySummary) +\(rules.count - 1)" : primarySummary
+        let portsSummary = rules.count > 1 ? "\(primarySummary) (+\(rules.count - 1))" : primarySummary
         return trimmedHost.isEmpty ? portsSummary : "\(portsSummary) · \(trimmedHost)"
+    }
+}
+
+private struct SidebarGroupHeaderRow: View {
+    @Environment(Localizer.self) private var localizer
+
+    let section: TunnelGroupSection
+    let isCollapsed: Bool
+    let canConnect: Bool
+    let canDisconnect: Bool
+    let onToggleCollapse: () -> Void
+    let onConnectGroup: () -> Void
+    let onDisconnectGroup: () -> Void
+
+    @State private var isHovered = false
+
+    private var countTextColor: Color {
+        if section.isPartiallyActive { return StatusPalette.signalAmber }
+        if section.activeOrPendingCount == section.items.count && !section.items.isEmpty {
+            return StatusPalette.connectedInk
+        }
+        return .secondary
+    }
+
+    var body: some View {
+        Button(action: onToggleCollapse) {
+            HStack(spacing: 5) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 10)
+                Text(verbatim: section.name)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(verbatim: "\(section.activeOrPendingCount)/\(section.items.count)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(countTextColor)
+                    .numericRoll(value: section.activeOrPendingCount)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .recessedWellSurface(
+                        isCapsule: true,
+                        tintOverlay: section.isPartiallyActive
+                            ? StatusPalette.signalAmber.opacity(0.11)
+                            : (section.activeOrPendingCount == section.items.count && !section.items.isEmpty
+                                ? StatusPalette.connectedDot.opacity(0.09) : nil)
+                    )
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: localizer("group.collapse.accessibility", section.name)))
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Button(action: onConnectGroup) {
+                Text(verbatim: localizer("menu.group.connect"))
+            }
+            .disabled(!canConnect)
+            Button(action: onDisconnectGroup) {
+                Text(verbatim: localizer("menu.group.disconnect"))
+            }
+            .disabled(!canDisconnect)
+        }
     }
 }
 
@@ -476,10 +616,10 @@ private struct SSHImportSheet: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .roundedCardSurface(
+                    .recessedWellSurface(
                         cornerRadius: 8,
-                        fill: Color(nsColor: .systemRed).opacity(0.09),
-                        border: Color(nsColor: .systemRed).opacity(0.24)
+                        tintOverlay: StatusPalette.faultRed.opacity(0.09),
+                        borderTint: StatusPalette.faultRed.opacity(0.28)
                     )
                 }
             }
@@ -519,7 +659,7 @@ private struct SSHImportSheet: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .roundedCardSurface(cornerRadius: 9)
+        .recessedWellSurface(cornerRadius: 9)
     }
 
     private var sshConfigTab: some View {
@@ -605,7 +745,7 @@ private struct SSHImportSheet: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .roundedCardSurface(cornerRadius: 8)
+                    .recessedWellSurface(cornerRadius: 8)
 
                     if preview.hasConfigForwardCollisionRisk {
                         collisionWarningBanner(preview: preview)
@@ -666,10 +806,10 @@ private struct SSHImportSheet: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .roundedCardSurface(
+        .recessedWellSurface(
             cornerRadius: 8,
-            fill: Color(nsColor: .systemOrange).opacity(0.11),
-            border: Color(nsColor: .systemOrange).opacity(0.28)
+            tintOverlay: StatusPalette.signalAmber.opacity(0.11),
+            borderTint: StatusPalette.signalAmber.opacity(0.30)
         )
     }
 

@@ -13,6 +13,10 @@
 "menu.window.close" = "关闭";
 "menu.connect_all" = "全部连接";
 "menu.disconnect_all" = "全部断开";
+"menu.group.connect" = "连接分组";
+"menu.group.disconnect" = "断开分组";
+"group.switch.accessibility" = "%1$@ 分组，已连接 %2$lld / %3$lld";
+"group.collapse.accessibility" = "展开或折叠 %1$@ 分组";
 
 "status.tooltip.summary" = "TunnelBar：已连接 %1$lld / %2$lld 条隧道";
 "status.tooltip.empty" = "TunnelBar：尚未配置隧道";
@@ -42,9 +46,17 @@
 "popover.row.connect" = "连接";
 "popover.row.disconnect" = "断开";
 "popover.row.retry" = "重试";
+"popover.row.use_port" = "改用 :%1$lld";
 "popover.row.copy_url" = "拷贝地址";
+"popover.row.copy_url_port" = "拷贝地址（:%1$lld → %2$lld）";
+"popover.row.copy_endpoint.help" = "点击拷贝 %1$@";
 "popover.row.copied" = "已拷贝";
 "popover.row.open_browser" = "在浏览器中打开";
+"popover.row.open_browser_port" = "在浏览器中打开（:%1$lld）";
+"popover.row.copy_socks_url" = "拷贝 SOCKS5 地址";
+"popover.row.copy_socks_url_port" = "拷贝 SOCKS5 地址（:%1$lld）";
+"popover.row.copy_all_proxy" = "拷贝 export ALL_PROXY";
+"popover.row.copy_all_proxy_port" = "拷贝 export ALL_PROXY（:%1$lld）";
 "popover.row.copy_ssh" = "拷贝 SSH 命令";
 "popover.row.edit" = "编辑隧道…";
 "popover.row.edit_short" = "编辑";
@@ -52,6 +64,9 @@
 "popover.row.clear_logs" = "清空";
 "popover.row.no_logs" = "暂无 SSH 输出日志。";
 "popover.banner.offline" = "网络不可用，已暂停自动重连。";
+"popover.search.placeholder" = "筛选隧道…";
+"popover.search.clear" = "清除筛选";
+"popover.search.empty" = "没有匹配的隧道。";
 
 "banner.partial_recovery.title" = "已部分恢复配置";
 "banner.partial_recovery.detail" = "已跳过 %1$@格式无效的隧道配置，编辑前已保存原始备份。";
@@ -81,10 +96,13 @@
 "tunnels.delete_short" = "删除";
 "tunnels.duplicate" = "复制";
 "tunnels.copy_suffix" = "%1$@ 副本";
-"tunnels.topology.local" = "本地";
 "tunnels.topology.copy_local" = "拷贝本地地址";
-"tunnels.topology.ssh" = "SSH";
-"tunnels.topology.remote" = "远端";
+"tunnels.conduit.any_target" = "任意目标 *";
+"tunnels.conduit.local_accessibility" = "本地端点 %1$@，点击拷贝";
+"tunnels.conduit.ssh_accessibility" = "SSH 服务器 %1$@";
+"tunnels.conduit.remote_accessibility" = "远端目标 %1$@";
+"tunnels.conduit.dynamic_accessibility" = "动态 SOCKS5 代理至任意远端目标";
+"tunnels.sidebar.search_placeholder" = "筛选隧道…";
 "tunnels.empty.title" = "暂无隧道";
 "tunnels.select_prompt" = "选择一条隧道进行配置";
 "tunnels.new_default_name" = "新隧道";
@@ -170,6 +188,11 @@
 "general.language.chinese" = "简体中文";
 "general.language.system" = "跟随 macOS";
 "general.field.show_menubar_count" = "在菜单栏显示已连接数量";
+"general.field.global_shortcut" = "切换弹窗快捷键";
+"general.shortcut.record" = "录制快捷键";
+"general.shortcut.recording" = "请按下快捷键…";
+"general.shortcut.clear" = "清除快捷键";
+"general.shortcut.requires_modifier" = "需包含 ⌘、⌥ 或 ⌃";
 "general.field.launch_at_login" = "登录时启动";
 "general.launch_status.requires_approval" = "请在“系统设置 → 登录项”中允许 TunnelBar。";
 "general.launch_status.open_settings" = "打开登录项…";

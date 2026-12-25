@@ -6,6 +6,14 @@ enum MenuBarIconState: Equatable {
     case empty, failed, pending, connected, disconnected
 }
 
+struct StatusMenuGroupEntry: Equatable, Sendable {
+    let name: String
+    let connectedCount: Int
+    let totalCount: Int
+    let canConnect: Bool
+    let canDisconnect: Bool
+}
+
 struct PopoverToggleGuard: Sendable {
     private var lastCloseEventNumber: Int?
     private var lastCloseTimestamp: TimeInterval?
@@ -54,6 +62,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     private let statusItem: NSStatusItem
     private let popover = NSPopover()
+    private var fallbackAnchorWindow: NSWindow?
     private var toggleGuard = PopoverToggleGuard()
     private var cachedIconState: MenuBarIconState?
 
@@ -88,14 +97,40 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         observeStatusChanges()
     }
 
-    func showPopover() {
-        guard let button = statusItem.button else { return }
-        if popover.isShown { NSApp.activate(); return }
+    func togglePopoverFromHotKey() {
+        if popover.isShown {
+            closePopover()
+        } else {
+            showPopover(fromHotKey: true)
+        }
+    }
+
+    func showPopover(fromHotKey: Bool = false) {
+        if popover.isShown {
+            NSApp.activate()
+            popover.contentViewController?.view.window?.makeKey()
+            return
+        }
+
+        popoverState.openedViaHotKey = fromHotKey
         popoverState.isShown = true
         NSApp.activate()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
-        button.highlight(true)
+
+        if let button = statusItem.button, isStatusButtonVisibleOnScreen(button) {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+            button.highlight(true)
+            return
+        }
+
+        if let anchor = ensureFallbackAnchorView() {
+            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        } else if let button = statusItem.button {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+            button.highlight(true)
+        }
     }
 
     func closePopover() {
@@ -105,7 +140,9 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         toggleGuard.recordClose(event: NSApp.currentEvent)
         popoverState.isShown = false
+        popoverState.openedViaHotKey = false
         statusItem.button?.highlight(false)
+        dismissFallbackAnchorWindow()
     }
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
@@ -117,8 +154,70 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         if popover.isShown {
             closePopover()
         } else if !toggleGuard.shouldSuppressOpen(for: NSApp.currentEvent) {
-            showPopover()
+            showPopover(fromHotKey: false)
         }
+    }
+
+    private func isStatusButtonVisibleOnScreen(_ button: NSStatusBarButton) -> Bool {
+        guard let buttonWindow = button.window,
+              buttonWindow.isVisible,
+              button.bounds.width > 1,
+              button.bounds.height > 1
+        else { return false }
+
+        let screenRect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        guard let screen = buttonWindow.screen ?? NSScreen.main else { return false }
+        guard screen.frame.intersects(screenRect), screenRect.width >= 4 else { return false }
+
+        if let leftArea = screen.auxiliaryTopLeftArea,
+           let rightArea = screen.auxiliaryTopRightArea
+        {
+            let notchMinX = leftArea.maxX
+            let notchMaxX = rightArea.minX
+            if notchMaxX > notchMinX && screenRect.midX >= notchMinX && screenRect.midX <= notchMaxX {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func ensureFallbackAnchorView() -> NSView? {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return nil }
+        let safeInsetRight: CGFloat = 24
+        let anchorOrigin = NSPoint(
+            x: max(screen.visibleFrame.minX + 12, screen.visibleFrame.maxX - safeInsetRight),
+            y: screen.visibleFrame.maxY - 2
+        )
+        let anchorRect = NSRect(origin: anchorOrigin, size: NSSize(width: 2, height: 2))
+
+        let window: NSWindow
+        if let existing = fallbackAnchorWindow {
+            window = existing
+            window.setFrame(anchorRect, display: false)
+        } else {
+            let newWindow = NSWindow(
+                contentRect: anchorRect,
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            newWindow.isOpaque = false
+            newWindow.backgroundColor = .clear
+            newWindow.hasShadow = false
+            newWindow.ignoresMouseEvents = true
+            newWindow.level = .statusBar
+            newWindow.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+            newWindow.contentView = NSView(frame: NSRect(origin: .zero, size: anchorRect.size))
+            fallbackAnchorWindow = newWindow
+            window = newWindow
+        }
+
+        window.orderFrontRegardless()
+        return window.contentView
+    }
+
+    private func dismissFallbackAnchorWindow() {
+        fallbackAnchorWindow?.orderOut(nil)
     }
 
     private func showContextMenu(from button: NSStatusBarButton) {
@@ -126,40 +225,100 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             localizer: localizer,
             canConnectAll: store.canConnectAll,
             canDisconnectAll: store.canDisconnectAll,
+            groups: currentMenuGroups(),
             target: self
         )
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+    }
+
+    private func currentMenuGroups() -> [StatusMenuGroupEntry] {
+        let sections = TunnelListGrouping.sections(from: store.items).filter(\.isNamedGroup)
+        return sections.map { section in
+            StatusMenuGroupEntry(
+                name: section.name,
+                connectedCount: section.connectedCount,
+                totalCount: section.items.count,
+                canConnect: store.canConnectGroup(section.name),
+                canDisconnect: store.canDisconnectGroup(section.name)
+            )
+        }
     }
 
     static func makeContextMenu(
         localizer: Localizer,
         canConnectAll: Bool,
         canDisconnectAll: Bool,
+        groups: [StatusMenuGroupEntry] = [],
         target: AnyObject?
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        func item(_ key: String, action: Selector, keyEquivalent: String = "", enabled: Bool = true) -> NSMenuItem {
+        func item(
+            _ key: String,
+            action: Selector,
+            keyEquivalent: String = "",
+            enabled: Bool = true,
+            representedObject: Any? = nil
+        ) -> NSMenuItem {
             let menuItem = NSMenuItem(title: localizer(key), action: action, keyEquivalent: keyEquivalent)
             menuItem.target = target
             menuItem.isEnabled = enabled
+            menuItem.representedObject = representedObject
             return menuItem
         }
 
-        [
-            item("menu.connect_all", action: #selector(menuConnectAll), enabled: canConnectAll),
-            item("menu.disconnect_all", action: #selector(menuDisconnectAll), enabled: canDisconnectAll),
-            .separator(),
-            item("menu.settings", action: #selector(menuOpenSettings), keyEquivalent: ","),
-            item("menu.about", action: #selector(menuOpenAbout)),
-            .separator(),
-            item("popover.quit", action: #selector(menuQuit), keyEquivalent: "q"),
-        ].forEach(menu.addItem)
+        menu.addItem(item("menu.connect_all", action: #selector(menuConnectAll), enabled: canConnectAll))
+        menu.addItem(item("menu.disconnect_all", action: #selector(menuDisconnectAll), enabled: canDisconnectAll))
+
+        if !groups.isEmpty {
+            menu.addItem(.separator())
+            for group in groups {
+                let groupItem = NSMenuItem(
+                    title: "\(group.name) (\(group.connectedCount)/\(group.totalCount))",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                let submenu = NSMenu(title: group.name)
+                submenu.autoenablesItems = false
+                submenu.addItem(item(
+                    "menu.group.connect",
+                    action: #selector(menuConnectGroup(_:)),
+                    enabled: group.canConnect,
+                    representedObject: group.name
+                ))
+                submenu.addItem(item(
+                    "menu.group.disconnect",
+                    action: #selector(menuDisconnectGroup(_:)),
+                    enabled: group.canDisconnect,
+                    representedObject: group.name
+                ))
+                groupItem.submenu = submenu
+                menu.addItem(groupItem)
+            }
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(item("menu.settings", action: #selector(menuOpenSettings), keyEquivalent: ","))
+        menu.addItem(item("menu.about", action: #selector(menuOpenAbout)))
+        menu.addItem(.separator())
+        menu.addItem(item("popover.quit", action: #selector(menuQuit), keyEquivalent: "q"))
         return menu
     }
 
     @objc private func menuConnectAll() { store.connectAll() }
     @objc private func menuDisconnectAll() { store.disconnectAll() }
+    @objc private func menuConnectGroup(_ sender: NSMenuItem) {
+        if let groupName = sender.representedObject as? String {
+            store.connectGroup(groupName)
+        }
+    }
+
+    @objc private func menuDisconnectGroup(_ sender: NSMenuItem) {
+        if let groupName = sender.representedObject as? String {
+            store.disconnectGroup(groupName)
+        }
+    }
+
     @objc private func menuOpenSettings() { onOpenSettings(.tunnels, nil, false) }
     @objc private func menuOpenAbout() { onOpenSettings(.about, nil, false) }
     @objc private func menuQuit() { onQuit() }
@@ -178,6 +337,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
                 onOpenSettings: { [weak self] in self?.closePopover(); self?.onOpenSettings(.tunnels, nil, false) },
                 onAddTunnel: { [weak self] in self?.closePopover(); self?.onOpenSettings(.tunnels, nil, true) },
                 onEditTunnel: { [weak self] id in self?.closePopover(); self?.onOpenSettings(.tunnels, id, false) },
+                onClosePopover: { [weak self] in self?.closePopover() },
                 onQuit: { [weak self] in self?.onQuit() }
             )
         })

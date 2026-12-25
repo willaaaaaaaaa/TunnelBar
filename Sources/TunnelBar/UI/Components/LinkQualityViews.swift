@@ -7,9 +7,9 @@ enum LinkQualityStyle {
         case .good:
             return StatusPalette.connectedDot
         case .fair:
-            return Color(nsColor: .systemOrange)
+            return StatusPalette.signalAmber
         case .poor:
-            return Color(nsColor: .systemRed)
+            return StatusPalette.faultRed
         case .icmpBlocked:
             return Color.primary.opacity(0.24)
         }
@@ -46,15 +46,18 @@ struct LinkSignalBarsView: View {
 }
 
 struct LinkSparklineView: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     let samples: [Double]
     let grade: LinkQualityGrade
-    var height: CGFloat = 32
+    var height: CGFloat = 34
 
     var body: some View {
         let tint = LinkQualityStyle.tint(for: grade)
+        let baselineOpacity: Double = colorSchemeContrast == .increased ? 0.14 : 0.08
 
         Canvas { context, size in
-            guard samples.count >= 2, size.width > 4, size.height > 4 else { return }
+            guard samples.count >= 2, size.width > 12, size.height > 8 else { return }
 
             let rawMin = samples.min() ?? 0
             let rawMax = samples.max() ?? 0
@@ -64,15 +67,29 @@ struct LinkSparklineView: View {
             let lower = max(0.0, midpoint - paddedSpan * 0.5)
             let upper = lower + paddedSpan
 
-            let horizontalPad: CGFloat = 4
-            let topPad: CGFloat = 4
-            let bottomPad: CGFloat = 4
-            let usableWidth = size.width - horizontalPad * 2
+            let leftPad: CGFloat = 4
+            let rightPad: CGFloat = 6
+            let topPad: CGFloat = 5
+            let bottomPad: CGFloat = 5
+            let usableWidth = size.width - leftPad - rightPad
             let usableHeight = size.height - topPad - bottomPad
             let stepX = usableWidth / CGFloat(samples.count - 1)
 
+            // Draw two subtle 8% horizontal reference baseline hairlines
+            for ratio in [0.28, 0.72] as [CGFloat] {
+                let y = (topPad + usableHeight * ratio).rounded(.toNearestOrAwayFromZero) + 0.25
+                var refPath = Path()
+                refPath.move(to: CGPoint(x: leftPad, y: y))
+                refPath.addLine(to: CGPoint(x: size.width - rightPad, y: y))
+                context.stroke(
+                    refPath,
+                    with: .color(Color.primary.opacity(baselineOpacity)),
+                    style: StrokeStyle(lineWidth: 0.5)
+                )
+            }
+
             let points: [CGPoint] = samples.enumerated().map { index, value in
-                let x = horizontalPad + CGFloat(index) * stepX
+                let x = leftPad + CGFloat(index) * stepX
                 let normalized = (value - lower) / max(upper - lower, 0.001)
                 let clamped = min(max(normalized, 0.0), 1.0)
                 let y = topPad + (1.0 - CGFloat(clamped)) * usableHeight
@@ -113,7 +130,7 @@ struct LinkSparklineView: View {
             context.fill(
                 areaPath,
                 with: .linearGradient(
-                    Gradient(colors: [tint.opacity(0.16), tint.opacity(0.02)]),
+                    Gradient(colors: [tint.opacity(0.18), tint.opacity(0.01)]),
                     startPoint: CGPoint(x: 0, y: topPad),
                     endPoint: CGPoint(x: 0, y: size.height)
                 )
@@ -122,11 +139,13 @@ struct LinkSparklineView: View {
             context.stroke(
                 linePath,
                 with: .color(tint),
-                style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
+                style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round)
             )
 
             if let last = points.last {
-                let dotRect = CGRect(x: last.x - 2.1, y: last.y - 2.1, width: 4.2, height: 4.2)
+                let haloRect = CGRect(x: last.x - 4.5, y: last.y - 4.5, width: 9.0, height: 9.0)
+                context.fill(Path(ellipseIn: haloRect), with: .color(tint.opacity(0.20)))
+                let dotRect = CGRect(x: last.x - 2.0, y: last.y - 2.0, width: 4.0, height: 4.0)
                 context.fill(Path(ellipseIn: dotRect), with: .color(tint))
             }
         }

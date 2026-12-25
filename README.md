@@ -1,6 +1,6 @@
 # TunnelBar — May your SSH tunnels never silently die.
 
-> Every `ssh -L` port forward, visible and self-healing in your macOS menu bar.
+> Every `ssh -L` and `ssh -D` port forward, visible and self-healing in your macOS menu bar.
 
 **English** · [简体中文](README.zh-CN.md) · [Install](#install) · [Features](#features) · [Security & Privacy](#security-and-privacy) · [Build from source](#build-from-source) · [Releases](https://github.com/willaaaaaaaaa/TunnelBar/releases) · [Changelog](CHANGELOG.md)
 
@@ -15,12 +15,12 @@
   <img src="assets/AppIcon.png" alt="TunnelBar app icon" width="84" />
 </p>
 
-Tiny native macOS 14+ menu bar app (`LSUIElement`, no idle Dock icon) written in Swift 6 with zero external dependencies that **keeps OpenSSH local port forwards (`ssh -L`) visible, diagnosable, and automatically recovered**. TunnelBar drives macOS's built-in `/usr/bin/ssh`, inherits your `~/.ssh/config`, `ProxyJump`, and `ssh-agent` keys out of the box, and heals dropped tunnels across Wi-Fi switches, VPN reconnects, and laptop sleep.
+Tiny native macOS 14+ menu bar app (`LSUIElement`, no idle Dock icon) written in Swift 6 with zero external dependencies that **keeps OpenSSH local port forwards (`ssh -L`) and local dynamic SOCKS5 proxies (`ssh -D`) visible, diagnosable, and automatically recovered**. TunnelBar drives macOS's built-in `/usr/bin/ssh`, inherits your `~/.ssh/config`, `ProxyJump`, and `ssh-agent` keys out of the box, supports multi-rule sessions and data-driven tunnel groups, and heals dropped tunnels across Wi-Fi switches, VPN reconnects, and laptop sleep.
 
-**Scope & non-goals.** TunnelBar focuses strictly on local port forwarding (`-L`) on macOS using OpenSSH key/`ssh-agent` authentication or isolated `SSH_ASKPASS` password authentication. Remote port forwarding (`-R`), dynamic SOCKS proxies (`-D`), interactive MFA/OTP prompts, bundled third-party SSH stacks, and Linux/Windows builds are out of scope.
+**Scope & non-goals.** TunnelBar focuses strictly on local port forwarding (`-L`) and local dynamic SOCKS5 proxies (`-D`) on macOS using OpenSSH key/`ssh-agent` authentication or isolated `SSH_ASKPASS` password authentication. Remote port forwarding (`-R`), macOS system proxy edits, interactive MFA/OTP prompts, bundled third-party SSH stacks, and Linux/Windows builds are out of scope.
 
 <p align="left">
-  <img src="assets/screenshots/popover.png" alt="TunnelBar active in the macOS menu bar with its vibrancy popover showing connected tunnels, live latency chips, uptimes, and inline local port-conflict PID diagnostics" width="476" />
+  <img src="assets/screenshots/popover.png" alt="TunnelBar active in the macOS menu bar with its vibrancy popover showing collapsible tunnel groups, multi-rule local and SOCKS5 port copy pills, live latency chips, uptimes, and one-click free-port conflict recovery" width="476" />
 </p>
 
 ## Why
@@ -87,19 +87,19 @@ Run `./scripts/build_app.sh --help` for all build, version, and install flags.
 
 ## Features
 
-- **5-state menu bar icon & vibrancy popover.** Distinct empty, connected, pending, failed, and idle vector icons with an optional active-tunnel counter, semantic remote-port service badges (`database`, `cache`, `web`, `devServer`, `remoteShell`), deterministic card sizing that never clips header or footer actions, and right-click context menus.
-- **Opt-in live link-quality telemetry.** Measure round-trip latency, jitter, and rolling 30-packet loss (`Settings → General` or per-tunnel override) using `ssh -G` / `ProxyJump` first-hop resolution, 5s visible / 25s background ICMP probing, ping-blocked firewall detection (`.icmpBlocked`), compact menu-bar signal chips, and a 4-column telemetry card with a 16-sample RTT sparkline.
-- **Interactive `Local → SSH → Remote` topology & draft staging.** Click the **Local** node to copy `127.0.0.1:<port>`, validate duplicate local ports across all saved tunnels before saving, duplicate existing tunnels, and stage edits safely on live connections (**Apply & Reconnect** or **Revert**).
+- **5-state menu bar icon, tactile popover & keyboard-first flow.** Distinct empty, connected, pending, failed, and idle vector icons with an optional active-tunnel counter, data-driven collapsible group headers (staying flat when no groups are assigned) with per-group switches and right-click submenus, single-click port copy pills (`:15432 → 5432 +1` / `SOCKS5 :1080`), 1-click **Use :`<freePort>`** conflict recovery, auto-hidden `⌘F` search (`> 5` tunnels), full keyboard navigation (`↑`/`↓`, `Space`, `Return`/`⌘C`, `⌘O`, `⌘E`, `⌘N`, `←`/`→`, `Esc`), and an optional permission-free Carbon global popover shortcut in **Settings → General**.
+- **Multi-rule `-L` + `-D` sessions & zero-nag import.** Combine multiple local forwards (`-L`) and dynamic SOCKS5 proxies (`-D`) inside a single `/usr/bin/ssh` process with atomic all-port readiness detection, or populate new drafts in one click from a pasted `ssh` command or `~/.ssh/config` host preview with upfront config-forward collision warnings.
+- **Unified Conduit & Telemetry Deck.** One elevated header deck combines live status, clickable local-to-SSH-to-target optical conduit bridges (with handshake pulse and hop-specific red/amber fault targeting), and a flush bottom recessed telemetry band with tabular RTT, jitter, rolling 30-packet loss, and an upgraded 16-sample sparkline (`Settings → General` or per-tunnel override).
 - **Dual authentication without secret leaks.** Switch per tunnel between **Key Authentication** (`ssh-agent`, `~/.ssh/config`, or explicit identity file with `BatchMode=yes`) and **Password Authentication** (`NumberOfPasswordPrompts=1` + self-executable `SSH_ASKPASS` backed by `0o600` `credentials.json`, failing once on bad credentials instead of triggering `fail2ban` lockouts).
-- **Socket-level readiness & live `stderr` diagnostics.** Confirms listening sockets via Darwin `proc_pidfdinfo` without sending synthetic TCP probe connections to your remote service, surfaces live `open failed` remote-target refusal and port-shadowing warnings, and provides a one-click hardened `/usr/bin/ssh` command preview alongside a 64 KiB circular `stderr` log drawer.
+- **Socket-level readiness & tonal recessed `stderr` diagnostics.** Confirms all listening sockets in a single Darwin `proc_pidfdinfo` pass without sending synthetic TCP probe connections, surfaces live `open failed` remote-target refusal and port-shadowing warnings, and provides a one-click hardened `/usr/bin/ssh` command preview alongside a fault-tinted 64 KiB circular `stderr` log drawer.
 - **Native Settings workspace, instant bilingual UI & update checks.** Native `.preference` toolbar (`Tunnels`, `General`, `About`) with live restart-free switching between English (`en`), Simplified Chinese (`zh-Hans`), and Follow macOS, Launch at Login (`SMAppService`), and opt-in GitHub Releases update checks with one-click Homebrew upgrade command copy.
 
 <p align="left">
-  <img src="assets/screenshots/settings.png" alt="TunnelBar Settings Tunnels workspace showing a connected Postgres tunnel with live RTT, jitter, packet-loss telemetry, 16-sample latency sparkline, clickable port topology, and Key Authentication" width="840" />
+  <img src="assets/screenshots/settings.png" alt="TunnelBar Settings Tunnels workspace showing grouped sidebar rows, the unified Optical Mint-Cyan Conduit and Telemetry Deck with live RTT sparkline, inline group assignment, and multi-rule local forwarding" width="840" />
 </p>
 
 <p align="left">
-  <img src="assets/screenshots/diagnostics.png" alt="TunnelBar Settings Tunnels workspace showing Password Authentication, local port-conflict PID identification, hardened OpenSSH command preview, and the auto-expanded stderr log drawer" width="840" />
+  <img src="assets/screenshots/diagnostics.png" alt="TunnelBar Settings Tunnels workspace showing Password Authentication, one-click free-port conflict recovery, left-hop red conduit fault targeting, hardened OpenSSH command preview, and the tonal recessed stderr log drawer" width="840" />
 </p>
 
 ## Common scenarios
@@ -117,14 +117,14 @@ Run `./scripts/build_app.sh --help` for all build, version, and install flags.
 - **Isolated `0o600` files & symlink-safe persistence.** Tunnel definitions live in `~/.tunnelbar/config.json` (`0o700` directory, `0o600` atomic `O_EXCL` + `fsync` + `rename` writes preserving dotfile symlinks, one-time v1-to-v2 backup migration, and read-only protection on corrupt or newer-schema JSON). Optional SSH passwords never enter `config.json`, CLI `argv`, or `Process.environment`; they live separately in owner-only `0o600` `O_NOFOLLOW` `~/.tunnelbar/credentials.json` and are scrubbed immediately when a tunnel switches to key auth or is deleted.
 - **Hardened `/usr/bin/ssh` invocation.** Every tunnel launches `/usr/bin/ssh -n -N -L 127.0.0.1:<local>:<remoteBind>:<remote>` with `ClearAllForwardings=no`, `PermitLocalCommand=no`, `ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`, `ForkAfterAuthentication=no`, `RemoteCommand=none`, `RequestTTY=no`, `ExitOnForwardFailure=yes`, and `--` before the target host to block option injection. TunnelBar's early self-executable `SSH_ASKPASS` mode strictly rejects host-key/yes-no prompts so credentials are never echoed to non-password prompts.
 - **Argv-only orphan reclamation & single-instance lock.** Orphan cleanup parses Darwin `KERN_PROCARGS2` strictly up to `argc` (never inspecting process environment blocks) and verifies `uid`, `ppid == 1`, `/usr/bin/ssh`, and `SetEnv=TUNNELBAR_TUNNEL_ID=<UUID>` before `SIGTERM` and again before `SIGKILL`. An exclusive `O_CLOEXEC | O_NOFOLLOW` `flock` on `~/.tunnelbar/instance.lock` hands duplicate launches back to the running instance cleanly.
-- **macOS permissions (none required).** TunnelBar does not request Accessibility, Screen Recording, Full Disk Access, browser cookie/Keychain access, or root helper privileges. Enabling **Launch at Login** registers a standard user-level login item via `SMAppService`.
+- **macOS permissions (none required).** TunnelBar does not request Accessibility, Input Monitoring, Screen Recording, Full Disk Access, browser cookie/Keychain access, or root helper privileges — even the optional global popover shortcut uses Carbon `RegisterEventHotKey` with zero extra permissions. Enabling **Launch at Login** registers a standard user-level login item via `SMAppService`.
 
 ## Supported platforms and verification
 
 | Category | Status |
 | --- | --- |
 | Build target | macOS 14.0 (Sonoma) or later; Universal binary (`arm64` and `x86_64`); zero external Swift package dependencies. |
-| Tested locally | Apple silicon (`arm64`), macOS 27.3 (Build 26C62), Swift 6.4.4 / Xcode.app (77 offline XCTests across 10 suites, Universal bundle build, `codesign --verify --strict`, `lipo`, and `xcrun vtool`). |
+| Tested locally | Apple silicon (`arm64`), macOS 27.3 (Build 26C62), Swift 6.4.4 / Xcode.app (94 offline XCTests across 11 suites, Light/Dark snapshot and contrast verification, Universal bundle build, `codesign --verify --strict`, `lipo`, and `xcrun vtool`). |
 | Automated CI | GitHub Actions workflow targeting `macos-15` (Apple silicon) and `macos-26-intel` (Intel); runs on push and pull requests once hosted on GitHub. |
 | Open runtime checks | Interactive GUI sessions on Intel Macs and on macOS 14 / 15. Issue reports from those environments are welcome. |
 | Interface | English (default), Simplified Chinese (`zh-Hans`), and Follow macOS. |

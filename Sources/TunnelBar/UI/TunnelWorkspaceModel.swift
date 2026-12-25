@@ -281,9 +281,102 @@ struct TunnelDraft: Equatable, Identifiable, Sendable {
     }
 }
 
+struct TunnelGroupSection: Identifiable {
+    let name: String
+    let items: [TunnelItem]
+
+    var id: String { name }
+    var isNamedGroup: Bool { !name.isEmpty }
+    @MainActor var connectedCount: Int { items.filter { $0.state.isConnected }.count }
+    @MainActor var activeOrPendingCount: Int { items.filter { $0.state.isRunningOrPending }.count }
+    @MainActor var isPartiallyActive: Bool { activeOrPendingCount > 0 && activeOrPendingCount < items.count }
+}
+
+enum TunnelListGrouping {
+    @MainActor
+    static func hasNamedGroups(in items: [TunnelItem]) -> Bool {
+        items.contains { !$0.config.normalizedGroup.isEmpty }
+    }
+
+    @MainActor
+    static func matches(item: TunnelItem, query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let config = item.config
+        if config.name.localizedCaseInsensitiveContains(trimmed)
+            || config.normalizedGroup.localizedCaseInsensitiveContains(trimmed)
+            || config.host.localizedCaseInsensitiveContains(trimmed)
+            || config.user.localizedCaseInsensitiveContains(trimmed)
+        {
+            return true
+        }
+        let lowerQuery = trimmed.lowercased()
+        for rule in config.rules {
+            switch rule.kind {
+            case let .local(localPort, remoteBindAddress, remotePort):
+                if String(localPort).contains(lowerQuery)
+                    || String(remotePort).contains(lowerQuery)
+                    || remoteBindAddress.localizedCaseInsensitiveContains(trimmed)
+                {
+                    return true
+                }
+            case let .dynamic(localPort):
+                if String(localPort).contains(lowerQuery)
+                    || "socks5".contains(lowerQuery)
+                    || "-d".contains(lowerQuery)
+                {
+                    return true
+                }
+            case let .remote(_, remotePort, _, localTargetPort):
+                if String(remotePort).contains(lowerQuery) || String(localTargetPort).contains(lowerQuery) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    @MainActor
+    static func sections(from items: [TunnelItem], query: String = "") -> [TunnelGroupSection] {
+        let filtered = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? items
+            : items.filter { matches(item: $0, query: query) }
+        guard !filtered.isEmpty else { return [] }
+
+        var ungrouped: [TunnelItem] = []
+        var groupOrder: [String] = []
+        var grouped: [String: [TunnelItem]] = [:]
+
+        for item in filtered {
+            let group = item.config.normalizedGroup
+            if group.isEmpty {
+                ungrouped.append(item)
+            } else {
+                if grouped[group] == nil {
+                    groupOrder.append(group)
+                }
+                grouped[group, default: []].append(item)
+            }
+        }
+
+        var result: [TunnelGroupSection] = []
+        if !ungrouped.isEmpty {
+            result.append(TunnelGroupSection(name: "", items: ungrouped))
+        }
+        for name in groupOrder {
+            if let groupItems = grouped[name], !groupItems.isEmpty {
+                result.append(TunnelGroupSection(name: name, items: groupItems))
+            }
+        }
+        return result
+    }
+}
+
 @MainActor
 @Observable
 final class TunnelWorkspaceModel {
+    static let collapsedGroupsDefaultsKey = "TunnelBarCollapsedGroups"
+
     let store: TunnelStore
     let configStore: ConfigStore
     let updateChecker: UpdateChecker
@@ -293,23 +386,42 @@ final class TunnelWorkspaceModel {
     var isSettingsWindowVisible = false
     private(set) var drafts: [UUID: TunnelDraft] = [:]
     private(set) var stagedNewDraft: TunnelDraft?
+    private(set) var collapsedGroups: Set<String>
 
     @ObservationIgnored private let localizer: Localizer?
+    @ObservationIgnored private let uiStateDefaults: UserDefaults?
+    @ObservationIgnored private let sshAliasesProvider: () -> [String]
     @ObservationIgnored private var pendingNameSaveTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var pendingNameSaveIDs: Set<UUID> = []
     @ObservationIgnored private var passwordCache: [UUID: String] = [:]
+    @ObservationIgnored private var freePortSuggestionCache: [FreePortSuggestionKey: Int?] = [:]
+
+    private struct FreePortSuggestionKey: Hashable {
+        let busyPort: Int
+        let reservedPorts: Set<Int>
+    }
 
     init(
         store: TunnelStore,
         configStore: ConfigStore,
         updateChecker: UpdateChecker? = nil,
-        localizer: Localizer? = nil
+        localizer: Localizer? = nil,
+        uiStateDefaults: UserDefaults? = nil,
+        sshAliasesProvider: @escaping () -> [String] = { [] }
     ) {
         self.store = store
         self.configStore = configStore
         self.updateChecker = updateChecker ?? UpdateChecker()
         self.localizer = localizer
+        self.uiStateDefaults = uiStateDefaults
+        self.sshAliasesProvider = sshAliasesProvider
+        let savedCollapsed = uiStateDefaults?.stringArray(forKey: Self.collapsedGroupsDefaultsKey) ?? []
+        self.collapsedGroups = Set(savedCollapsed)
         self.selectedTunnelID = store.items.first?.id
+    }
+
+    func loadSSHConfigAliases() -> [String] {
+        sshAliasesProvider()
     }
 
     var activeDraft: TunnelDraft? { selectedTunnelID.flatMap(draft(for:)) }
@@ -325,6 +437,98 @@ final class TunnelWorkspaceModel {
             }
         }
         return names
+    }
+
+    func isGroupCollapsed(_ group: String) -> Bool {
+        let normalized = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return false }
+        return collapsedGroups.contains(normalized)
+    }
+
+    func toggleGroupCollapsed(_ group: String) {
+        let normalized = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return }
+        setGroupCollapsed(!collapsedGroups.contains(normalized), for: normalized)
+    }
+
+    func setGroupCollapsed(_ collapsed: Bool, for group: String) {
+        let normalized = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return }
+        if collapsed {
+            collapsedGroups.insert(normalized)
+        } else {
+            collapsedGroups.remove(normalized)
+        }
+        uiStateDefaults?.set(collapsedGroups.sorted(), forKey: Self.collapsedGroupsDefaultsKey)
+    }
+
+    func suggestedFreePort(for busyPort: Int) -> Int? {
+        let reserved = Set(configStore.config.tunnels.flatMap(\.locallyBoundPorts))
+        let key = FreePortSuggestionKey(busyPort: busyPort, reservedPorts: reserved)
+        if let cached = freePortSuggestionCache[key] {
+            return cached
+        }
+        let suggested = PortInspector.nextAvailableLocalPort(startingAfter: busyPort, excluding: reserved)
+        freePortSuggestionCache[key] = suggested
+        return suggested
+    }
+
+    func invalidateFreePortSuggestions() {
+        freePortSuggestionCache.removeAll()
+    }
+
+    @discardableResult
+    func resolvePortConflict(for id: UUID, busyPort: Int, newLocalPort: Int) -> Bool {
+        guard !configStore.isReadOnly,
+              (1...65_535).contains(newLocalPort),
+              let item = store.item(for: id)
+        else { return false }
+
+        var updated = item.config
+        guard let ruleIndex = updated.rules.firstIndex(where: { $0.localBoundPort == busyPort }) else {
+            return false
+        }
+
+        let existingPorts = Set(
+            configStore.config.tunnels
+                .filter { $0.id != id }
+                .flatMap(\.locallyBoundPorts)
+        ).union(
+            updated.rules.enumerated().compactMap { index, rule in
+                index == ruleIndex ? nil : rule.localBoundPort
+            }
+        )
+        guard !existingPorts.contains(newLocalPort) else { return false }
+
+        let targetRule = updated.rules[ruleIndex]
+        switch targetRule.kind {
+        case let .local(_, remoteBindAddress, remotePort):
+            updated.rules[ruleIndex].kind = .local(
+                localPort: newLocalPort,
+                remoteBindAddress: remoteBindAddress,
+                remotePort: remotePort
+            )
+        case .dynamic:
+            updated.rules[ruleIndex].kind = .dynamic(localPort: newLocalPort)
+        case .remote:
+            return false
+        }
+
+        if var openDraft = drafts[id],
+           let draftRuleIdx = openDraft.rules.firstIndex(where: { $0.id == targetRule.id })
+        {
+            openDraft.rules[draftRuleIdx].localPortText = String(newLocalPort)
+            if openDraft.hasConnectionChanges(comparedTo: updated, persistedPassword: persistedPassword(for: id)) {
+                drafts[id] = openDraft
+            } else {
+                drafts.removeValue(forKey: id)
+            }
+        }
+
+        invalidateFreePortSuggestions()
+        store.applyConnectionUpdateAndReconnect(updated)
+        store.connect(id: id, resetRetryBudget: true)
+        return true
     }
 
     func draft(for id: UUID) -> TunnelDraft? {

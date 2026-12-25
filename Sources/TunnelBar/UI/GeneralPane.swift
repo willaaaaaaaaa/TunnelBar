@@ -60,6 +60,15 @@ struct GeneralPane: View {
             }
             .disabled(isReadOnly)
 
+            LabeledContent {
+                ShortcutRecorderButton(
+                    shortcut: globalBinding(\.globalShortcut),
+                    isDisabled: isReadOnly
+                )
+            } label: {
+                Text(verbatim: localizer("general.field.global_shortcut"))
+            }
+
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: launchAtLoginBinding) { Text(verbatim: localizer("general.field.launch_at_login")) }
 

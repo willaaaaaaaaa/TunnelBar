@@ -2,21 +2,252 @@ import AppKit
 import Observation
 import SwiftUI
 
-extension View {
-    func roundedCardSurface(
-        cornerRadius: CGFloat = 10,
-        fill: Color = Color(nsColor: .controlBackgroundColor).opacity(0.68),
-        border: Color = Color.primary.opacity(0.09),
-        lineWidth: CGFloat = 0.75
-    ) -> some View {
-        background(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(fill)
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(border, lineWidth: lineWidth)
-                )
+enum StatusPalette {
+    static let connectedDot = Color(nsColor: dynamicSRGB(
+        light: (0.047, 0.522, 0.431, 1.0),
+        dark: (0.196, 0.886, 0.722, 1.0)
+    ))
+    static let connectedInk = Color(nsColor: dynamicSRGB(
+        light: (0.031, 0.396, 0.325, 1.0),
+        dark: (0.412, 0.941, 0.808, 1.0)
+    ))
+    static let connectedHalo = Color(nsColor: dynamicSRGB(
+        light: (0.047, 0.522, 0.431, 0.14),
+        dark: (0.196, 0.886, 0.722, 0.20)
+    ))
+
+    static let signalAmber = Color(nsColor: .systemOrange)
+    static let faultRed = Color(nsColor: .systemRed)
+
+    static let cardFillElevated = Color(nsColor: dynamicControlBackground(lightAlpha: 0.78, darkAlpha: 0.62))
+    static let cardFillElevatedHovered = Color(nsColor: dynamicControlBackground(lightAlpha: 0.86, darkAlpha: 0.70))
+
+    static let cardRimTop = Color(nsColor: dynamicSRGB(
+        light: (1.0, 1.0, 1.0, 0.72),
+        dark: (1.0, 1.0, 1.0, 0.15)
+    ))
+    static let cardRimBottom = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.08),
+        dark: (1.0, 1.0, 1.0, 0.04)
+    ))
+
+    static let wellFillRecessed = Color(nsColor: dynamicSRGB(
+        light: (0.906, 0.925, 0.949, 0.82),
+        dark: (0.043, 0.063, 0.090, 0.68)
+    ))
+    static let wellInnerTop = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.10),
+        dark: (0.0, 0.0, 0.0, 0.42)
+    ))
+    static let wellInnerBottom = Color(nsColor: dynamicSRGB(
+        light: (1.0, 1.0, 1.0, 0.38),
+        dark: (1.0, 1.0, 1.0, 0.05)
+    ))
+    static let cardShadow = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.05),
+        dark: (0.0, 0.0, 0.0, 0.22)
+    ))
+
+    static func cardRimTopColor(isHovered: Bool, increasedContrast: Bool) -> Color {
+        let boost: CGFloat = increasedContrast ? 1.8 : 1.0
+        let hoverDelta: CGFloat = isHovered ? 0.06 : 0.0
+        return Color(nsColor: dynamicSRGB(
+            light: (1.0, 1.0, 1.0, min(1.0, (0.72 + hoverDelta) * boost)),
+            dark: (1.0, 1.0, 1.0, min(1.0, (0.15 + hoverDelta) * boost))
+        ))
+    }
+
+    static func cardRimBottomColor(isHovered: Bool, increasedContrast: Bool) -> Color {
+        let boost: CGFloat = increasedContrast ? 1.8 : 1.0
+        let hoverDelta: CGFloat = isHovered ? 0.03 : 0.0
+        return Color(nsColor: dynamicSRGB(
+            light: (0.0, 0.0, 0.0, min(1.0, (0.08 + hoverDelta) * boost)),
+            dark: (1.0, 1.0, 1.0, min(1.0, (0.04 + hoverDelta) * boost))
+        ))
+    }
+
+    static func wellInnerTopColor(increasedContrast: Bool) -> Color {
+        let boost: CGFloat = increasedContrast ? 1.8 : 1.0
+        return Color(nsColor: dynamicSRGB(
+            light: (0.0, 0.0, 0.0, min(1.0, 0.10 * boost)),
+            dark: (0.0, 0.0, 0.0, min(1.0, 0.42 * boost))
+        ))
+    }
+
+    static func hairlineDividerColor(increasedContrast: Bool) -> Color {
+        let boost: CGFloat = increasedContrast ? 1.8 : 1.0
+        return Color(nsColor: dynamicSRGB(
+            light: (0.0, 0.0, 0.0, min(1.0, 0.08 * boost)),
+            dark: (1.0, 1.0, 1.0, min(1.0, 0.09 * boost))
+        ))
+    }
+
+    private static func dynamicSRGB(
+        light: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat),
+        dark: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)
+    ) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let rgba = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: rgba.r, green: rgba.g, blue: rgba.b, alpha: rgba.a)
+        }
+    }
+
+    private static func dynamicControlBackground(lightAlpha: CGFloat, darkAlpha: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let alpha = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? darkAlpha : lightAlpha
+            return NSColor.controlBackgroundColor.withAlphaComponent(alpha)
+        }
+    }
+}
+
+private struct ElevatedCardSurfaceModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    let cornerRadius: CGFloat
+    let tintOverlay: Color?
+    let borderTint: Color?
+    let isHovered: Bool
+    let isFocused: Bool
+
+    func body(content: Content) -> some View {
+        let increased = colorSchemeContrast == .increased
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let rimGradient = LinearGradient(
+            colors: [
+                StatusPalette.cardRimTopColor(isHovered: isHovered, increasedContrast: increased),
+                StatusPalette.cardRimBottomColor(isHovered: isHovered, increasedContrast: increased),
+            ],
+            startPoint: .top,
+            endPoint: .bottom
         )
+
+        content
+            .background(
+                shape
+                    .fill(isHovered ? StatusPalette.cardFillElevatedHovered : StatusPalette.cardFillElevated)
+                    .overlay {
+                        if let tintOverlay {
+                            shape.fill(tintOverlay)
+                        }
+                    }
+                    .overlay {
+                        if let borderTint {
+                            shape.strokeBorder(borderTint.opacity(increased ? 1.0 : 0.72), lineWidth: increased ? 1.0 : 0.75)
+                        } else {
+                            shape.strokeBorder(rimGradient, lineWidth: increased ? 1.0 : 0.75)
+                        }
+                    }
+                    .shadow(color: StatusPalette.cardShadow, radius: 3, x: 0, y: 1.5)
+            )
+            .overlay {
+                if isFocused {
+                    shape.strokeBorder(Color.accentColor.opacity(0.9), lineWidth: 1.5)
+                }
+            }
+    }
+}
+
+private struct RecessedWellSurfaceModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    let cornerRadius: CGFloat
+    let isCapsule: Bool
+    let tintOverlay: Color?
+    let borderTint: Color?
+
+    func body(content: Content) -> some View {
+        let increased = colorSchemeContrast == .increased
+        let innerTop = StatusPalette.wellInnerTopColor(increasedContrast: increased)
+        let strokeGradient = LinearGradient(
+            colors: [innerTop, StatusPalette.wellInnerBottom],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+
+        if isCapsule {
+            let shape = Capsule(style: .continuous)
+            content.background(
+                shape
+                    .fill(StatusPalette.wellFillRecessed)
+                    .overlay {
+                        if let tintOverlay { shape.fill(tintOverlay) }
+                    }
+                    .overlay {
+                        if let borderTint {
+                            shape.strokeBorder(borderTint.opacity(increased ? 1.0 : 0.85), lineWidth: increased ? 0.9 : 0.6)
+                        } else {
+                            shape.strokeBorder(strokeGradient, lineWidth: increased ? 0.9 : 0.6)
+                        }
+                    }
+            )
+        } else {
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            content.background(
+                shape
+                    .fill(StatusPalette.wellFillRecessed)
+                    .overlay {
+                        if let tintOverlay { shape.fill(tintOverlay) }
+                    }
+                    .overlay {
+                        if let borderTint {
+                            shape.strokeBorder(borderTint.opacity(increased ? 1.0 : 0.85), lineWidth: increased ? 0.9 : 0.6)
+                        } else {
+                            shape.strokeBorder(strokeGradient, lineWidth: increased ? 0.9 : 0.6)
+                        }
+                    }
+            )
+        }
+    }
+}
+
+private struct NumericRollModifier<Value: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let value: Value
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+        } else {
+            content
+                .contentTransition(.numericText())
+                .animation(.easeOut(duration: 0.18), value: value)
+        }
+    }
+}
+
+extension View {
+    func elevatedCardSurface(
+        cornerRadius: CGFloat = 11,
+        tintOverlay: Color? = nil,
+        borderTint: Color? = nil,
+        isHovered: Bool = false,
+        isFocused: Bool = false
+    ) -> some View {
+        modifier(ElevatedCardSurfaceModifier(
+            cornerRadius: cornerRadius,
+            tintOverlay: tintOverlay,
+            borderTint: borderTint,
+            isHovered: isHovered,
+            isFocused: isFocused
+        ))
+    }
+
+    func recessedWellSurface(
+        cornerRadius: CGFloat = 5.5,
+        isCapsule: Bool = false,
+        tintOverlay: Color? = nil,
+        borderTint: Color? = nil
+    ) -> some View {
+        modifier(RecessedWellSurfaceModifier(
+            cornerRadius: cornerRadius,
+            isCapsule: isCapsule,
+            tintOverlay: tintOverlay,
+            borderTint: borderTint
+        ))
+    }
+
+    func numericRoll<Value: Equatable>(value: Value) -> some View {
+        modifier(NumericRollModifier(value: value))
     }
 }
 
@@ -36,46 +267,25 @@ struct LiveTickView<Content: View>: View {
 @MainActor
 @Observable
 final class CopyFeedback {
-    private(set) var isCopied = false
+    private(set) var copiedText: String?
+    var isCopied: Bool { copiedText != nil }
     @ObservationIgnored private var resetTask: Task<Void, Never>?
 
-    func copy(_ text: String) {
+    func copy(_ text: String, resetAfter: Duration = .milliseconds(1_200)) {
         TunnelStatusFormatter.copyToPasteboard(text)
-        isCopied = true
+        copiedText = text
         resetTask?.cancel()
         resetTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1_500))
+            try? await Task.sleep(for: resetAfter)
             guard !Task.isCancelled else { return }
-            self?.isCopied = false
+            self?.copiedText = nil
         }
     }
 
     func reset() {
         resetTask?.cancel()
         resetTask = nil
-        isCopied = false
-    }
-}
-
-enum StatusPalette {
-    static let connectedDot = Color(nsColor: dynamicColor(
-        light: (0.082, 0.541, 0.310),
-        dark: (0.204, 0.702, 0.443)
-    ))
-    static let connectedHalo = connectedDot.opacity(0.18)
-    static let connectedInk = Color(nsColor: dynamicColor(
-        light: (0.059, 0.431, 0.243),
-        dark: (0.345, 0.816, 0.561)
-    ))
-
-    private static func dynamicColor(
-        light: (r: CGFloat, g: CGFloat, b: CGFloat),
-        dark: (r: CGFloat, g: CGFloat, b: CGFloat)
-    ) -> NSColor {
-        NSColor(name: nil) { appearance in
-            let rgb = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
-        }
+        copiedText = nil
     }
 }
 
@@ -90,6 +300,14 @@ enum TunnelServiceKind: Equatable, Sendable {
         case 3000, 3001, 4200, 5000, 5173, 9000, 9090: self = .devServer
         case 22, 2222: self = .remoteShell
         default: self = .generic
+        }
+    }
+
+    init(config: TunnelConfig) {
+        if config.isDynamicOnly {
+            self = .web
+        } else {
+            self.init(remotePort: config.remotePort)
         }
     }
 
@@ -110,16 +328,16 @@ struct TunnelServiceBadge: View {
     let state: TunnelRuntimeState
     var isAnimated = true
 
-    private var palette: (icon: Color, fill: Color, border: Color) {
+    private var palette: (icon: Color, tintOverlay: Color?, borderTint: Color?) {
         switch state {
         case .connected:
-            (Color.primary.opacity(0.76), Color.primary.opacity(0.058), Color.primary.opacity(0.10))
+            (Color.primary.opacity(0.80), StatusPalette.connectedDot.opacity(0.06), nil)
         case .connecting, .reconnecting, .disconnecting:
-            (Color(nsColor: .systemOrange), Color(nsColor: .systemOrange).opacity(0.12), Color(nsColor: .systemOrange).opacity(0.24))
+            (StatusPalette.signalAmber, StatusPalette.signalAmber.opacity(0.11), StatusPalette.signalAmber.opacity(0.28))
         case .failed:
-            (Color(nsColor: .systemRed), Color(nsColor: .systemRed).opacity(0.12), Color(nsColor: .systemRed).opacity(0.26))
+            (StatusPalette.faultRed, StatusPalette.faultRed.opacity(0.11), StatusPalette.faultRed.opacity(0.30))
         case .disconnected:
-            (Color.secondary.opacity(0.78), Color.primary.opacity(0.042), Color.primary.opacity(0.075))
+            (Color.secondary.opacity(0.78), nil, nil)
         }
     }
 
@@ -130,12 +348,12 @@ struct TunnelServiceBadge: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(colors.icon)
                 .frame(width: 30, height: 30)
-                .roundedCardSurface(cornerRadius: 8, fill: colors.fill, border: colors.border)
+                .recessedWellSurface(cornerRadius: 8, tintOverlay: colors.tintOverlay, borderTint: colors.borderTint)
 
-            StatusGlyph(state: state, isAnimated: isAnimated, size: 11)
-                .padding(1.5)
+            StatusGlyph(state: state, isAnimated: isAnimated, size: 12)
+                .padding(1)
                 .background(Circle().fill(Color(nsColor: .controlBackgroundColor)))
-                .offset(x: 3, y: 3)
+                .offset(x: 3.5, y: 3.5)
         }
         .frame(width: 32, height: 32)
         .accessibilityHidden(true)
@@ -185,7 +403,7 @@ struct TunnelArchBrandMark: View {
                 context.fill(
                     archPath(radius: w * 0.145, springY: h * 0.54),
                     with: .linearGradient(
-                        Gradient(colors: [Color(red: 0.18, green: 0.90, blue: 0.78), Color(red: 0.10, green: 0.68, blue: 0.96)]),
+                        Gradient(colors: [Color(red: 0.196, green: 0.886, blue: 0.722), Color(red: 0.047, green: 0.522, blue: 0.431)]),
                         startPoint: CGPoint(x: cx, y: h * 0.38),
                         endPoint: CGPoint(x: cx, y: baseY)
                     )
@@ -196,14 +414,14 @@ struct TunnelArchBrandMark: View {
                 baseLine.addLine(to: CGPoint(x: w * 0.81, y: baseY))
                 context.stroke(
                     baseLine,
-                    with: .color(Color(red: 0.48, green: 0.86, blue: 0.92).opacity(0.8)),
+                    with: .color(Color(red: 0.412, green: 0.941, blue: 0.808).opacity(0.8)),
                     style: StrokeStyle(lineWidth: max(1.0, w * 0.06), lineCap: .round)
                 )
 
                 let dotR = max(1.1, w * 0.065)
                 context.fill(
                     Path(ellipseIn: CGRect(x: cx - dotR, y: h * 0.83 - dotR, width: dotR * 2, height: dotR * 2)),
-                    with: .color(Color(red: 0.24, green: 0.94, blue: 0.82))
+                    with: .color(Color(red: 0.196, green: 0.886, blue: 0.722))
                 )
             }
         }
@@ -213,6 +431,8 @@ struct TunnelArchBrandMark: View {
 }
 
 struct StatusGlyph: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let state: TunnelRuntimeState
     var isAnimated = true
     var size: CGFloat = 14
@@ -224,31 +444,34 @@ struct StatusGlyph: View {
             switch state {
             case .connected:
                 Circle().fill(StatusPalette.connectedHalo).frame(width: size, height: size)
-                Circle().fill(StatusPalette.connectedDot).frame(width: size * 0.56, height: size * 0.56)
+                Circle().fill(StatusPalette.connectedDot).frame(width: size * 0.52, height: size * 0.52)
             case .connecting, .reconnecting, .disconnecting:
                 Circle()
                     .trim(from: 0.08, to: 0.78)
-                    .stroke(Color(nsColor: .systemOrange), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
+                    .stroke(StatusPalette.signalAmber, style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
                     .frame(width: size * 0.78, height: size * 0.78)
                     .rotationEffect(.degrees(isSpinning ? 360 : 0))
-                    .animation(isSpinning ? .linear(duration: 1.05).repeatForever(autoreverses: false) : .default, value: isSpinning)
-                Circle().fill(Color(nsColor: .systemOrange)).frame(width: size * 0.28, height: size * 0.28)
+                    .animation(isSpinning ? .linear(duration: 1.05).repeatForever(autoreverses: false) : .none, value: isSpinning)
+                Circle().fill(StatusPalette.signalAmber).frame(width: size * 0.28, height: size * 0.28)
             case .failed:
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: size * 0.82, weight: .semibold))
-                    .foregroundStyle(Color(nsColor: .systemRed))
+                    .font(.system(size: size * 0.80, weight: .semibold))
+                    .foregroundStyle(StatusPalette.faultRed)
             case .disconnected:
-                Circle().strokeBorder(Color.secondary.opacity(0.55), lineWidth: 1.5).frame(width: size * 0.58, height: size * 0.58)
+                Circle().strokeBorder(Color.secondary.opacity(0.55), lineWidth: 1.5).frame(width: size * 0.56, height: size * 0.56)
             }
         }
         .frame(width: size, height: size)
         .onAppear { syncSpinState() }
         .onChange(of: isAnimated) { _, _ in syncSpinState() }
         .onChange(of: state.isPending) { _, _ in syncSpinState() }
+        .onChange(of: reduceMotion) { _, _ in syncSpinState() }
         .accessibilityHidden(true)
     }
 
-    private func syncSpinState() { isSpinning = isAnimated && state.isPending }
+    private func syncSpinState() {
+        isSpinning = isAnimated && state.isPending && !reduceMotion
+    }
 }
 
 enum TunnelStatusFormatter {
@@ -316,6 +539,37 @@ enum TunnelStatusFormatter {
         let user = config.user.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = user.isEmpty ? host : "\(user)@\(host)"
         return (config.sshPort != nil && !host.isEmpty) ? "\(base):\(config.sshPort!)" : base
+    }
+
+    static func primaryPortPillText(for config: TunnelConfig) -> (primary: String, extraCount: Int) {
+        let extra = max(0, config.rules.count - 1)
+        guard let first = config.rules.first else {
+            return (":— → —", 0)
+        }
+        switch first.kind {
+        case let .local(localPort, _, remotePort):
+            let lText = localPort > 0 ? String(localPort) : "—"
+            let rText = remotePort > 0 ? String(remotePort) : "—"
+            return (":\(lText) → \(rText)", extra)
+        case let .dynamic(localPort):
+            let lText = localPort > 0 ? String(localPort) : "—"
+            return ("SOCKS5 :\(lText)", extra)
+        case let .remote(_, remotePort, _, localTargetPort):
+            return (":\(localTargetPort) ← \(remotePort)", extra)
+        }
+    }
+
+    static func primaryCopyableEndpoint(for config: TunnelConfig) -> String? {
+        guard let first = config.rules.first,
+              let localPort = first.localBoundPort,
+              (1...65_535).contains(localPort)
+        else { return nil }
+        return first.isDynamic ? "socks5h://127.0.0.1:\(localPort)" : "127.0.0.1:\(localPort)"
+    }
+
+    static func primaryLocalBrowserURL(for config: TunnelConfig) -> URL? {
+        guard let firstLocal = config.rules.first(where: \.isLocal) else { return nil }
+        return firstLocal.localEndpointURL
     }
 
     static func abbreviateHomePath(_ path: String, homePath: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String {

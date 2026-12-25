@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import QuartzCore
 import SwiftUI
@@ -9,6 +10,8 @@ private final class StaticConnectedProcessHandle: SSHProcessHandle, Sendable {
     let pid: pid_t
     let spawnEpoch: StderrRingBuffer.StreamEpoch
 
+    private let exitSignal = WakeSignal<Int32>()
+
     var hasExited: Bool { false }
     var exitCode: Int32? { nil }
 
@@ -18,13 +21,17 @@ private final class StaticConnectedProcessHandle: SSHProcessHandle, Sendable {
     }
 
     func waitForExit() async -> Int32 {
-        await withCheckedContinuation { _ in }
+        await exitSignal.wait(onCancel: 0)
     }
 
     @discardableResult
-    func terminateAndDrain(timeout: Duration) async -> Int32 { 0 }
-    func sendSIGTERMIfAlive() {}
-    func sendSIGKILLIfAlive() {}
+    func terminateAndDrain(timeout: Duration) async -> Int32 {
+        exitSignal.signal(0)
+        return 0
+    }
+
+    func sendSIGTERMIfAlive() { exitSignal.signal(0) }
+    func sendSIGKILLIfAlive() { exitSignal.signal(0) }
 }
 
 @MainActor
@@ -121,34 +128,38 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         let postgres = TunnelConfig(
             id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
             name: "Prod Postgres",
+            group: "Production",
             host: "db.example.com",
             sshPort: 2222,
             user: "ops",
             authMethod: .key,
             sshKeyPath: "~/.ssh/id_ed25519",
-            remotePort: 5432,
-            localPort: 15432,
-            remoteBindAddress: "127.0.0.1",
+            rules: [
+                ForwardRule(kind: .local(localPort: 15432, remoteBindAddress: "127.0.0.1", remotePort: 5432)),
+                ForwardRule(kind: .local(localPort: 15433, remoteBindAddress: "127.0.0.1", remotePort: 5433)),
+            ],
             enabled: true,
             autoReconnect: true
         )
-        let stagingWeb = TunnelConfig(
+        let vpcProxy = TunnelConfig(
             id: UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
-            name: "Staging Web",
-            host: "staging-jump",
+            name: "VPC Proxy",
+            group: "Production",
+            host: "bastion.example.com",
             sshPort: nil,
-            user: "",
+            user: "ops",
             authMethod: .key,
             sshKeyPath: "",
-            remotePort: 8080,
-            localPort: 8080,
-            remoteBindAddress: "127.0.0.1",
+            rules: [
+                ForwardRule(kind: .dynamic(localPort: 1080)),
+            ],
             enabled: true,
             autoReconnect: nil
         )
         let redis = TunnelConfig(
             id: UUID(uuidString: "33333333-3333-4333-8333-333333333333")!,
             name: "Staging Redis",
+            group: "Staging",
             host: "cache.example.com",
             sshPort: nil,
             user: "ops",
@@ -163,6 +174,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         let grafana = TunnelConfig(
             id: UUID(uuidString: "44444444-4444-4444-8444-444444444444")!,
             name: "Metrics Grafana",
+            group: "Staging",
             host: "metrics.example.com",
             sshPort: nil,
             user: "ops",
@@ -178,7 +190,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         let io = ConfigFileIO(fileURL: configURL)
         try io.save(AppConfig(
             version: AppConfig.currentSchemaVersion,
-            tunnels: [postgres, stagingWeb, redis, grafana],
+            tunnels: [postgres, vpcProxy, redis, grafana],
             global: GlobalConfig(appLanguage: .english, probeConnectionQuality: true)
         ))
 
@@ -222,18 +234,18 @@ final class UIScreenshotSnapshotTests: XCTestCase {
                 updatedAt: now
             ))
         }
-        if let webItem = store.item(for: stagingWeb.id) {
-            webItem.setState(.connected(pid: 42119, connectedAt: now.addingTimeInterval(-2_460)))
-            webItem.setLinkQuality(TunnelLinkQualitySnapshot(
-                grade: .fair,
-                latestRTTMilliseconds: 148.0,
-                jitterMilliseconds: 8.2,
+        if let proxyItem = store.item(for: vpcProxy.id) {
+            proxyItem.setState(.connected(pid: 42119, connectedAt: now.addingTimeInterval(-2_460)))
+            proxyItem.setLinkQuality(TunnelLinkQualitySnapshot(
+                grade: .good,
+                latestRTTMilliseconds: 31.0,
+                jitterMilliseconds: 2.1,
                 rollingPacketLossPercent: 0.0,
                 rttHistoryMilliseconds: [
-                    142.0, 151.0, 146.0, 155.0, 139.0, 149.0, 158.0, 144.0,
-                    150.0, 147.0, 153.0, 141.0, 149.0, 152.0, 145.0, 148.0,
+                    30.0, 32.1, 29.8, 31.4, 33.0, 30.6, 31.2, 29.9,
+                    31.8, 30.5, 32.0, 31.1, 30.7, 31.5, 30.9, 31.0,
                 ],
-                filledBarCount: 3,
+                filledBarCount: 4,
                 updatedAt: now
             ))
         }
@@ -287,14 +299,47 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         XCTAssertEqual(naturalSize.width, 428, accuracy: 2)
         XCTAssertGreaterThan(
             naturalSize.height,
-            300,
-            "Expected 4-card popover fittingSize height to include header, all cards, and footer without clipping"
+            340,
+            "Expected grouped 4-card popover fittingSize height to include header, group headers, cards, and footer without clipping"
         )
         XCTAssertLessThan(
             naturalSize.height,
-            520,
-            "Expected 4-card popover fittingSize height to stay compact rather than inflating into scroll height"
+            580,
+            "Expected grouped 4-card popover fittingSize height to stay compact rather than inflating into scroll height"
         )
+
+        // Verify Dark Aqua rendering of popover, Settings (-L multi-rule), and Diagnostics (-L port conflict)
+        let darkPopoverImage = try renderViewToBitmap(
+            naturalPopover.environment(\.controlActiveState, .key),
+            fixedSize: nil,
+            appearanceName: .darkAqua
+        )
+        XCTAssertGreaterThan(darkPopoverImage.pixelsWide, 800)
+        XCTAssertGreaterThan(darkPopoverImage.pixelsHigh, 600)
+
+        let darkSettingsView = LocalizedRootView(localizer: measureLocalizer) {
+            SettingsWindowView(workspaceModel: workspace, showsPreviewTabBar: true)
+                .frame(width: 840, height: 820)
+                .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .environment(\.controlActiveState, .key)
+        let darkSettingsImage = try renderViewToBitmap(
+            darkSettingsView,
+            fixedSize: NSSize(width: 840, height: 820),
+            appearanceName: .darkAqua
+        )
+        XCTAssertEqual(darkSettingsImage.pixelsWide, 1680)
+        XCTAssertEqual(darkSettingsImage.pixelsHigh, 1640)
+
+        // Verify -D SOCKS5 inspector renders cleanly in Dark Aqua too
+        workspace.selectedTunnelID = vpcProxy.id
+        let darkDynamicImage = try renderViewToBitmap(
+            darkSettingsView,
+            fixedSize: NSSize(width: 840, height: 820),
+            appearanceName: .darkAqua
+        )
+        XCTAssertEqual(darkDynamicImage.pixelsWide, 1680)
+        workspace.selectedTunnelID = postgres.id
 
         guard let outputDirPath = ProcessInfo.processInfo.environment["TUNNELBAR_CAPTURE_SCREENSHOTS_DIR"],
               !outputDirPath.isEmpty
@@ -336,6 +381,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
             try renderViewToPNG(
                 popoverCard,
                 fixedSize: nil,
+                appearanceName: .aqua,
                 destination: outputDir.appendingPathComponent("popover\(suffix).png")
             )
 
@@ -344,7 +390,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
 
             let settingsCard = LocalizedRootView(localizer: localizer) {
                 SettingsWindowView(workspaceModel: workspace, showsPreviewTabBar: true)
-                    .frame(width: 840, height: 820)
+                    .frame(width: 840, height: 860)
                     .background(Color(nsColor: .windowBackgroundColor))
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
@@ -369,7 +415,8 @@ final class UIScreenshotSnapshotTests: XCTestCase {
 
             try renderViewToPNG(
                 settingsCard,
-                fixedSize: NSSize(width: 888, height: 868),
+                fixedSize: NSSize(width: 888, height: 908),
+                appearanceName: .aqua,
                 destination: outputDir.appendingPathComponent("settings\(suffix).png")
             )
 
@@ -377,7 +424,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
 
             let diagnosticsCard = LocalizedRootView(localizer: localizer) {
                 SettingsWindowView(workspaceModel: workspace, showsPreviewTabBar: true)
-                    .frame(width: 840, height: 924)
+                    .frame(width: 840, height: 900)
                     .background(Color(nsColor: .windowBackgroundColor))
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
@@ -402,20 +449,345 @@ final class UIScreenshotSnapshotTests: XCTestCase {
 
             try renderViewToPNG(
                 diagnosticsCard,
-                fixedSize: NSSize(width: 888, height: 972),
+                fixedSize: NSSize(width: 888, height: 948),
+                appearanceName: .aqua,
                 destination: outputDir.appendingPathComponent("diagnostics\(suffix).png")
             )
         }
     }
 
     @MainActor
+    func testStatusPaletteAppearanceAdaptationAndContrast() throws {
+        let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
+        let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+
+        func resolveSRGB(_ color: Color, in appearance: NSAppearance) throws -> (r: Double, g: Double, b: Double, a: Double) {
+            var resolved: NSColor?
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = NSColor(color).usingColorSpace(.sRGB)
+            }
+            let srgb = try XCTUnwrap(resolved)
+            return (
+                Double(srgb.redComponent),
+                Double(srgb.greenComponent),
+                Double(srgb.blueComponent),
+                Double(srgb.alphaComponent)
+            )
+        }
+
+        func relativeLuminance(_ rgb: (r: Double, g: Double, b: Double)) -> Double {
+            func linearize(_ channel: Double) -> Double {
+                channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linearize(rgb.r) + 0.7152 * linearize(rgb.g) + 0.0722 * linearize(rgb.b)
+        }
+
+        func contrastRatio(_ a: (r: Double, g: Double, b: Double), _ b: (r: Double, g: Double, b: Double)) -> Double {
+            let l1 = relativeLuminance(a)
+            let l2 = relativeLuminance(b)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        let dotLight = try resolveSRGB(StatusPalette.connectedDot, in: lightAppearance)
+        let dotDark = try resolveSRGB(StatusPalette.connectedDot, in: darkAppearance)
+        let inkLight = try resolveSRGB(StatusPalette.connectedInk, in: lightAppearance)
+        let inkDark = try resolveSRGB(StatusPalette.connectedInk, in: darkAppearance)
+        let haloLight = try resolveSRGB(StatusPalette.connectedHalo, in: lightAppearance)
+        let haloDark = try resolveSRGB(StatusPalette.connectedHalo, in: darkAppearance)
+        let wellLight = try resolveSRGB(StatusPalette.wellFillRecessed, in: lightAppearance)
+        let wellDark = try resolveSRGB(StatusPalette.wellFillRecessed, in: darkAppearance)
+
+        // Optical Mint-Cyan connectedDot (#0C856E Light / #32E2B8 Dark)
+        XCTAssertEqual(dotLight.r, 0.047, accuracy: 0.002)
+        XCTAssertEqual(dotLight.g, 0.522, accuracy: 0.002)
+        XCTAssertEqual(dotLight.b, 0.431, accuracy: 0.002)
+        XCTAssertEqual(dotDark.r, 0.196, accuracy: 0.002)
+        XCTAssertEqual(dotDark.g, 0.886, accuracy: 0.002)
+        XCTAssertEqual(dotDark.b, 0.722, accuracy: 0.002)
+
+        // Optical Mint-Cyan connectedInk (#086553 Light / #69F0CE Dark)
+        XCTAssertEqual(inkLight.r, 0.031, accuracy: 0.002)
+        XCTAssertEqual(inkLight.g, 0.396, accuracy: 0.002)
+        XCTAssertEqual(inkLight.b, 0.325, accuracy: 0.002)
+        XCTAssertEqual(inkDark.r, 0.412, accuracy: 0.002)
+        XCTAssertEqual(inkDark.g, 0.941, accuracy: 0.002)
+        XCTAssertEqual(inkDark.b, 0.808, accuracy: 0.002)
+
+        // Optical Mint-Cyan halo opacity (14% Light / 20% Dark)
+        XCTAssertEqual(haloLight.a, 0.14, accuracy: 0.005)
+        XCTAssertEqual(haloDark.a, 0.20, accuracy: 0.005)
+
+        // Tonal RecessedWell (#E7ECF2 @ 82% Light, #0B1017 @ 68% Dark — never dark black in Light Mode)
+        XCTAssertEqual(wellLight.r, 0.906, accuracy: 0.005)
+        XCTAssertEqual(wellLight.g, 0.925, accuracy: 0.005)
+        XCTAssertEqual(wellLight.b, 0.949, accuracy: 0.005)
+        XCTAssertEqual(wellLight.a, 0.82, accuracy: 0.01)
+        XCTAssertGreaterThan(relativeLuminance((wellLight.r, wellLight.g, wellLight.b)), 0.75)
+        XCTAssertEqual(wellDark.r, 0.043, accuracy: 0.005)
+        XCTAssertEqual(wellDark.g, 0.063, accuracy: 0.005)
+        XCTAssertEqual(wellDark.b, 0.090, accuracy: 0.005)
+        XCTAssertEqual(wellDark.a, 0.68, accuracy: 0.01)
+
+        // Verify WCAG >= 4.5:1 contrast on Light white, Light recessed well, and Dark surface
+        let whiteContrast = contrastRatio((inkLight.r, inkLight.g, inkLight.b), (1.0, 1.0, 1.0))
+        XCTAssertGreaterThanOrEqual(whiteContrast, 4.5)
+
+        let lightWellContrast = contrastRatio((inkLight.r, inkLight.g, inkLight.b), (wellLight.r, wellLight.g, wellLight.b))
+        XCTAssertGreaterThanOrEqual(lightWellContrast, 4.5)
+
+        let darkSurfaceContrast = contrastRatio((inkDark.r, inkDark.g, inkDark.b), (0.118, 0.118, 0.118))
+        XCTAssertGreaterThanOrEqual(darkSurfaceContrast, 4.5)
+    }
+
+    @MainActor
+    func testGrouped25TunnelFilterPerformanceAndFlatVsGroupedSizing() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tunnelbar-perf-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Flat mode (no groups): zero named sections, compact popover sizing
+        let flatTunnels = (0..<3).map { index in
+            TunnelConfig(
+                name: "Flat Service \(index)",
+                group: "",
+                host: "flat-\(index).example.com",
+                remotePort: 5432 + index,
+                localPort: 15432 + index
+            )
+        }
+        let flatIO = ConfigFileIO(fileURL: tempDir.appendingPathComponent("flat.json"))
+        try flatIO.save(AppConfig(version: AppConfig.currentSchemaVersion, tunnels: flatTunnels))
+        let flatConfigStore = ConfigStore(io: flatIO)
+        let flatStore = TunnelStore(configStore: flatConfigStore, enableSystemMonitors: false)
+        let flatWorkspace = TunnelWorkspaceModel(store: flatStore, configStore: flatConfigStore)
+
+        XCTAssertFalse(TunnelListGrouping.hasNamedGroups(in: flatStore.items))
+        let flatSections = TunnelListGrouping.sections(from: flatStore.items)
+        XCTAssertEqual(flatSections.count, 1)
+        XCTAssertFalse(flatSections[0].isNamedGroup)
+        XCTAssertEqual(flatSections[0].items.count, 3)
+
+        // 2. Grouped 25 multi-rule tunnels: ungrouped first, named groups in declaration order
+        let groupNames = ["", "Production", "Staging", "Analytics", "Infra", "Sandbox"]
+        var groupedTunnels: [TunnelConfig] = []
+        for index in 0..<25 {
+            let group = groupNames[index % groupNames.count]
+            let rules: [ForwardRule] = index % 3 == 0
+                ? [
+                    ForwardRule(kind: .local(localPort: 20_000 + index * 2, remoteBindAddress: "127.0.0.1", remotePort: 5432)),
+                    ForwardRule(kind: .dynamic(localPort: 20_001 + index * 2)),
+                ]
+                : [
+                    ForwardRule(kind: .local(localPort: 20_000 + index * 2, remoteBindAddress: "127.0.0.1", remotePort: 8080)),
+                ]
+            groupedTunnels.append(TunnelConfig(
+                name: "Service \(index)",
+                group: group,
+                host: "node-\(index).example.com",
+                user: "ops",
+                rules: rules
+            ))
+        }
+
+        let groupedIO = ConfigFileIO(fileURL: tempDir.appendingPathComponent("grouped.json"))
+        try groupedIO.save(AppConfig(version: AppConfig.currentSchemaVersion, tunnels: groupedTunnels))
+        let groupedConfigStore = ConfigStore(io: groupedIO)
+        let groupedStore = TunnelStore(configStore: groupedConfigStore, enableSystemMonitors: false)
+        let groupedWorkspace = TunnelWorkspaceModel(store: groupedStore, configStore: groupedConfigStore)
+
+        XCTAssertTrue(TunnelListGrouping.hasNamedGroups(in: groupedStore.items))
+        let allSections = TunnelListGrouping.sections(from: groupedStore.items)
+        XCTAssertEqual(allSections.map(\.name), ["", "Production", "Staging", "Analytics", "Infra", "Sandbox"])
+        XCTAssertFalse(allSections[0].isNamedGroup)
+
+        let socksSections = TunnelListGrouping.sections(from: groupedStore.items, query: "socks5")
+        XCTAssertEqual(socksSections.flatMap(\.items).count, 9)
+
+        // Measure 25-tunnel grouped filter latency across 11 runs on @MainActor (must be < 16.0 ms)
+        let queries = ["", "staging", "2001", "socks5", "node-1", "prod", "ops"]
+        var durationsMS: [Double] = []
+        let clock = ContinuousClock()
+        // Warmup
+        _ = TunnelListGrouping.sections(from: groupedStore.items, query: "staging")
+        for runIndex in 0..<11 {
+            let q = queries[runIndex % queries.count]
+            let elapsed = clock.measure {
+                let result = TunnelListGrouping.sections(from: groupedStore.items, query: q)
+                XCTAssertFalse(result.isEmpty)
+            }
+            let ms = Double(elapsed.components.seconds) * 1_000.0
+                + Double(elapsed.components.attoseconds) / 1e15
+            durationsMS.append(ms)
+        }
+        let sortedMS = durationsMS.sorted()
+        let medianMS = sortedMS[sortedMS.count / 2]
+        let minMS = sortedMS.first ?? 0
+        let maxMS = sortedMS.last ?? 0
+        print(String(
+            format: "[Perf] filterGroupedTunnels(25 items, n=%d): median=%.3f ms (range=%.3f..%.3f ms)",
+            sortedMS.count,
+            medianMS,
+            minMS,
+            maxMS
+        ))
+        XCTAssertLessThan(medianMS, 16.0)
+
+        // Verify 25-tunnel grouped popover uses bounded scroll height without clipping header/footer
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.prohibited)
+        let localizer = Localizer(language: .english, locator: ResourceLocator(), userDefaults: nil, syncDefaultsOnInit: false)
+        let popoverState = PopoverVisibilityState()
+        let bigPopoverHost = NSHostingView(rootView: LocalizedRootView(localizer: localizer) {
+            MenuBarPopoverView(
+                store: groupedStore,
+                configStore: groupedConfigStore,
+                workspaceModel: groupedWorkspace,
+                popoverState: popoverState,
+                onOpenSettings: {},
+                onAddTunnel: {},
+                onEditTunnel: { _ in },
+                onQuit: {}
+            )
+        })
+        let bigSize = bigPopoverHost.fittingSize
+        XCTAssertEqual(bigSize.width, 428, accuracy: 2)
+        XCTAssertLessThan(bigSize.height, 560, "25-tunnel popover must scroll inside bounded height")
+        _ = flatWorkspace
+    }
+
+    @MainActor
+    func testCollapsedGroupsUserDefaultsPersistenceConflictRecoveryAndGlobalShortcutValidation() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tunnelbar-pr4-logic-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suiteName = "\(AppIdentity.bundleIdentifier).tests.pr4.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tunnel = TunnelConfig(
+            name: "Multi Rule",
+            group: "Staging",
+            host: "app.example.com",
+            rules: [
+                ForwardRule(kind: .local(localPort: 6379, remoteBindAddress: "127.0.0.1", remotePort: 6379)),
+                ForwardRule(kind: .dynamic(localPort: 1080)),
+            ]
+        )
+        let configURL = tempDir.appendingPathComponent("config.json")
+        let io = ConfigFileIO(fileURL: configURL)
+        try io.save(AppConfig(version: AppConfig.currentSchemaVersion, tunnels: [tunnel]))
+        let configStore = ConfigStore(io: io)
+
+        let driver = TunnelRuntimeDriver(
+            preflightPorts: { ports, _ in (ports.first ?? 0, .available) },
+            spawnSSH: { _, _, _, buffer, _ in StaticConnectedProcessHandle(pid: 55111, stderrBuffer: buffer) },
+            probeReady: { _, _ in true },
+            detectShadow: { _, _ in nil },
+            sweepLeftovers: { _, _ in [] },
+            validateFileExists: { _ in true },
+            now: { Date() },
+            sleep: { _ in },
+            readinessTimeout: .seconds(2),
+            readinessPollInterval: .milliseconds(5),
+            stableUptimeThreshold: 60,
+            stderrEOFDrainTimeout: .milliseconds(20),
+            disconnectDrainTimeout: .milliseconds(20)
+        )
+        let store = TunnelStore(configStore: configStore, driver: driver, enableSystemMonitors: false)
+        let workspace = TunnelWorkspaceModel(
+            store: store,
+            configStore: configStore,
+            uiStateDefaults: defaults
+        )
+
+        // 1. Collapsed groups persist in UserDefaults, NEVER in config.json
+        XCTAssertFalse(workspace.isGroupCollapsed("Staging"))
+        workspace.toggleGroupCollapsed("Staging")
+        XCTAssertTrue(workspace.isGroupCollapsed("Staging"))
+        XCTAssertEqual(defaults.stringArray(forKey: TunnelWorkspaceModel.collapsedGroupsDefaultsKey), ["Staging"])
+
+        let reloadedWorkspace = TunnelWorkspaceModel(
+            store: store,
+            configStore: configStore,
+            uiStateDefaults: defaults
+        )
+        XCTAssertTrue(reloadedWorkspace.isGroupCollapsed("Staging"))
+        let rawConfigText = try String(contentsOf: configURL, encoding: .utf8)
+        XCTAssertFalse(rawConfigText.contains("TunnelBarCollapsedGroups"))
+
+        // 2. 1-click free-port conflict recovery updates only the colliding rule and reconnects
+        store.item(for: tunnel.id)?.setState(.failed(.localPortInUse(port: 6379, pid: 48210, processName: "redis-server")))
+        let resolved = workspace.resolvePortConflict(for: tunnel.id, busyPort: 6379, newLocalPort: 6380)
+        XCTAssertTrue(resolved)
+        let updatedConfig = try XCTUnwrap(store.item(for: tunnel.id)?.config)
+        XCTAssertEqual(updatedConfig.locallyBoundPorts, [6380, 1080])
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while store.item(for: tunnel.id)?.state.isConnected != true, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(store.item(for: tunnel.id)?.state.isConnected, true)
+        store.disconnectAllForExit()
+
+        // 3. GlobalShortcut validation & formatting
+        let validShortcut = GlobalShortcut(keyCode: UInt32(kVK_ANSI_T), carbonModifiers: UInt32(optionKey | cmdKey))
+        XCTAssertTrue(validShortcut.isValid)
+        XCTAssertEqual(validShortcut.displayString, "⌥⌘T")
+
+        let shiftOnly = GlobalShortcut(keyCode: UInt32(kVK_ANSI_T), carbonModifiers: UInt32(shiftKey))
+        XCTAssertFalse(shiftOnly.isValid)
+
+        let bareKey = GlobalShortcut(keyCode: UInt32(kVK_ANSI_T), carbonModifiers: 0)
+        XCTAssertFalse(bareKey.isValid)
+
+        let modifierOnly = GlobalShortcut(keyCode: UInt32(kVK_Command), carbonModifiers: UInt32(cmdKey))
+        XCTAssertFalse(modifierOnly.isValid)
+
+        // 4. Grouped status item context menu includes per-group submenus only when groups exist
+        let localizer = Localizer(language: .english, locator: ResourceLocator(), userDefaults: nil, syncDefaultsOnInit: false)
+        let groupedMenu = StatusItemController.makeContextMenu(
+            localizer: localizer,
+            canConnectAll: true,
+            canDisconnectAll: true,
+            groups: [
+                StatusMenuGroupEntry(name: "Production", connectedCount: 2, totalCount: 2, canConnect: false, canDisconnect: true),
+                StatusMenuGroupEntry(name: "Staging", connectedCount: 0, totalCount: 2, canConnect: true, canDisconnect: false),
+            ],
+            target: nil
+        )
+        let prodItem = try XCTUnwrap(groupedMenu.items.first { $0.title == "Production (2/2)" })
+        let prodSubmenu = try XCTUnwrap(prodItem.submenu)
+        XCTAssertEqual(prodSubmenu.items.map(\.title), ["Connect Group", "Disconnect Group"])
+        XCTAssertFalse(prodSubmenu.items[0].isEnabled)
+        XCTAssertTrue(prodSubmenu.items[1].isEnabled)
+    }
+
+    @MainActor
     private func renderViewToPNG<V: View>(
         _ view: V,
         fixedSize: NSSize?,
+        appearanceName: NSAppearance.Name,
         destination: URL
     ) throws {
+        let rep = try renderViewToBitmap(view, fixedSize: fixedSize, appearanceName: appearanceName)
+        guard let pngData = rep.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "UIScreenshotSnapshotTests", code: 2)
+        }
+        try pngData.write(to: destination, options: .atomic)
+    }
+
+    @MainActor
+    private func renderViewToBitmap<V: View>(
+        _ view: V,
+        fixedSize: NSSize?,
+        appearanceName: NSAppearance.Name
+    ) throws -> NSBitmapImageRep {
         let hostingView = NSHostingView(rootView: view)
-        hostingView.appearance = NSAppearance(named: .aqua)
+        let appearance = NSAppearance(named: appearanceName)
+        hostingView.appearance = appearance
 
         let resolvedSize: NSSize
         if let fixedSize {
@@ -432,7 +804,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = appearance
         window.isOpaque = false
         window.backgroundColor = .clear
         window.contentView = hostingView
@@ -466,67 +838,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         }
         rep.size = resolvedSize
         hostingView.cacheDisplay(in: hostingView.bounds, to: rep)
-
-        guard let pngData = rep.representation(using: .png, properties: [:]) else {
-            throw NSError(domain: "UIScreenshotSnapshotTests", code: 2)
-        }
-        try pngData.write(to: destination, options: .atomic)
         window.orderOut(nil)
-    }
-
-    @MainActor
-    func testStatusPaletteAppearanceAdaptationAndContrast() throws {
-        let lightAppearance = try XCTUnwrap(NSAppearance(named: .aqua))
-        let darkAppearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
-
-        func resolveSRGB(_ color: Color, in appearance: NSAppearance) throws -> (r: Double, g: Double, b: Double) {
-            var resolved: NSColor?
-            appearance.performAsCurrentDrawingAppearance {
-                resolved = NSColor(color).usingColorSpace(.sRGB)
-            }
-            let srgb = try XCTUnwrap(resolved)
-            return (Double(srgb.redComponent), Double(srgb.greenComponent), Double(srgb.blueComponent))
-        }
-
-        func relativeLuminance(_ rgb: (r: Double, g: Double, b: Double)) -> Double {
-            func linearize(_ channel: Double) -> Double {
-                channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
-            }
-            return 0.2126 * linearize(rgb.r) + 0.7152 * linearize(rgb.g) + 0.0722 * linearize(rgb.b)
-        }
-
-        func contrastRatio(_ a: (r: Double, g: Double, b: Double), _ b: (r: Double, g: Double, b: Double)) -> Double {
-            let l1 = relativeLuminance(a)
-            let l2 = relativeLuminance(b)
-            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
-        }
-
-        let dotLight = try resolveSRGB(StatusPalette.connectedDot, in: lightAppearance)
-        let dotDark = try resolveSRGB(StatusPalette.connectedDot, in: darkAppearance)
-        let inkLight = try resolveSRGB(StatusPalette.connectedInk, in: lightAppearance)
-        let inkDark = try resolveSRGB(StatusPalette.connectedInk, in: darkAppearance)
-
-        XCTAssertEqual(dotLight.r, 0.082, accuracy: 0.002)
-        XCTAssertEqual(dotLight.g, 0.541, accuracy: 0.002)
-        XCTAssertEqual(dotLight.b, 0.310, accuracy: 0.002)
-        XCTAssertEqual(dotDark.r, 0.204, accuracy: 0.002)
-        XCTAssertEqual(dotDark.g, 0.702, accuracy: 0.002)
-        XCTAssertEqual(dotDark.b, 0.443, accuracy: 0.002)
-        XCTAssertLessThan(dotLight.g, dotDark.g)
-        XCTAssertLessThan(dotLight.g, 0.65)
-
-        XCTAssertEqual(inkLight.r, 0.059, accuracy: 0.002)
-        XCTAssertEqual(inkLight.g, 0.431, accuracy: 0.002)
-        XCTAssertEqual(inkLight.b, 0.243, accuracy: 0.002)
-        XCTAssertEqual(inkDark.r, 0.345, accuracy: 0.002)
-        XCTAssertEqual(inkDark.g, 0.816, accuracy: 0.002)
-        XCTAssertEqual(inkDark.b, 0.561, accuracy: 0.002)
-        XCTAssertLessThan(inkLight.g, inkDark.g)
-
-        let whiteContrast = contrastRatio(inkLight, (1.0, 1.0, 1.0))
-        XCTAssertGreaterThanOrEqual(whiteContrast, 4.5)
-
-        let darkSurfaceContrast = contrastRatio(inkDark, (0.118, 0.118, 0.118))
-        XCTAssertGreaterThanOrEqual(darkSurfaceContrast, 4.5)
+        return rep
     }
 }

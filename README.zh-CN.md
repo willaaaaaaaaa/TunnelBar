@@ -1,6 +1,6 @@
 # TunnelBar — 愿你的 SSH 隧道永不静默假死。
 
-> 把每一条 `ssh -L` 本地端口转发收进 macOS 菜单栏——状态一眼可见，断网休眠自动续连。
+> 把每一条 `ssh -L` 本地端口转发与 `ssh -D` 动态 SOCKS5 代理收进 macOS 菜单栏——状态一眼可见，断网休眠自动续连。
 
 [English](README.md) · **简体中文** · [安装](#安装) · [核心特性](#核心特性) · [安全与隐私](#安全与隐私) · [从源码构建](#从源码构建) · [Releases](https://github.com/willaaaaaaaaa/TunnelBar/releases) · [更新日志](CHANGELOG.md)
 
@@ -15,12 +15,12 @@
   <img src="assets/AppIcon.png" alt="TunnelBar 应用图标" width="84" />
 </p>
 
-一款用 Swift 6 编写、零外部依赖的轻量原生 macOS 14+ 菜单栏应用（`LSUIElement`，常驻无 Dock 图标），让 **OpenSSH 本地端口转发（`ssh -L`）始终清晰可见、故障直白可查、掉线自动自愈**。TunnelBar 直接驱动系统内置的 `/usr/bin/ssh`，开箱复用你的 `~/.ssh/config`、`ProxyJump` 跳板机与 `ssh-agent` 密钥，并在切换 Wi-Fi、VPN 波动或合盖休眠唤醒后自动恢复隧道。
+一款用 Swift 6 编写、零外部依赖的轻量原生 macOS 14+ 菜单栏应用（`LSUIElement`，常驻无 Dock 图标），让 **OpenSSH 本地端口转发（`ssh -L`）与本地动态 SOCKS5 代理（`ssh -D`）始终清晰可见、故障直白可查、掉线自动自愈**。TunnelBar 直接驱动系统内置的 `/usr/bin/ssh`，开箱复用你的 `~/.ssh/config`、`ProxyJump` 跳板机与 `ssh-agent` 密钥，支持单会话多规则转发与数据驱动分组管理，并在切换 Wi-Fi、VPN 波动或合盖休眠唤醒后自动恢复隧道。
 
-**适用范围与非目标。** TunnelBar 专注于 macOS 平台基于 OpenSSH 密钥/`ssh-agent` 认证或独立 `SSH_ASKPASS` 密码认证的本地端口转发（`-L`）。远程端口转发（`-R`）、动态 SOCKS 代理（`-D`）、交互式 MFA/OTP 终端验证、捆绑第三方 SSH 库以及 Linux/Windows 平台均不在本项目范围内。
+**适用范围与非目标。** TunnelBar 专注于 macOS 平台基于 OpenSSH 密钥/`ssh-agent` 认证或独立 `SSH_ASKPASS` 密码认证的本地端口转发（`-L`）与本地动态 SOCKS5 代理（`-D`）。远程端口转发（`-R`）、修改 macOS 系统代理设置、交互式 MFA/OTP 终端验证、捆绑第三方 SSH 库以及 Linux/Windows 平台均不在本项目范围内。
 
 <p align="left">
-  <img src="assets/screenshots/popover-zh.png" alt="TunnelBar 在 macOS 菜单栏中的实时状态与毛玻璃弹窗，展示已连接隧道、时延信号徽标、运行时长与端口占用进程 PID 诊断" width="476" />
+  <img src="assets/screenshots/popover-zh.png" alt="TunnelBar 在 macOS 菜单栏中的实时状态与毛玻璃弹窗，展示可折叠隧道分组、多规则本地与 SOCKS5 单击拷贝端口胶囊、时延信号徽标与一键换口冲突恢复" width="476" />
 </p>
 
 ## 为什么做 TunnelBar
@@ -87,19 +87,19 @@ swift test
 
 ## 核心特性
 
-- **五态矢量菜单栏图标与毛玻璃弹窗。** 直观区分空配置、已连接、连接/重连中、失败与空闲状态，可选在菜单栏显示活跃连接数，按远端端口自动匹配语义化服务徽章（数据库、缓存、Web、开发服务、终端），采用确定性卡片高度避免顶栏与底栏裁切，并内置丰富右键快捷菜单。
-- **可选的实时链路质量遥测。** 开启后自动通过 `ssh -G` 解析真实目标或 `ProxyJump` 首跳跳板机，按面板可见 5 秒 / 后台 25 秒节拍执行 ICMP 探测，自动识别禁 Ping 防火墙（`.icmpBlocked`）避免误报；弹窗卡片内展示紧凑信号格时延徽标，设置页展示连接质量、往返时延、时延抖动、30 包滚动丢包率四列指标与 16 点近期时延迷你趋势图。
-- **可交互 `本地 → SSH → 远端` 拓扑条与运行中草稿保护。** 点击拓扑条 **本地** 节点即可一键拷贝 `127.0.0.1:<port>`；保存前自动拦截跨隧道本地端口冲突；支持快速复制隧道配置，修改运行中隧道时自动进入草稿态（**应用并重连** 或 **还原**），绝不意外中断在线流量。
+- **五态矢量菜单栏图标、高质感弹窗与全键盘操作。** 直观区分空配置、已连接、连接/重连中、失败与空闲状态，支持数据驱动的可折叠分组（未分组时保持极简平铺列表）与组级开关/右键子菜单、单击拷贝端口胶囊（`:15432 → 5432 +1` / `SOCKS5 :1080`）、端口冲突一键 **改用 :`<可用端口>`** 恢复、超过 5 条自动展示的 `⌘F` 筛选栏、完整键盘导航（`↑`/`↓`、`Space`、`Return`/`⌘C`、`⌘O`、`⌘E`、`⌘N`、`←`/`→`、`Esc`）以及无需任何额外系统权限的可选全局呼出快捷键（**设置 → 通用**）。
+- **单会话多规则 `-L` / `-D` 转发与零打扰导入。** 单条 `/usr/bin/ssh` 进程即可同时承载多条本地转发（`-L`）与动态 SOCKS5（`-D`）规则并执行全端口原子就绪探测；新建隧道时支持从剪贴板一键解析 `ssh` 命令或从 `~/.ssh/config` 预览导入，并在存在配置转发冲突风险时提前预警。
+- **一体化光纤链路与遥测仪表盘。** 设置页顶部单卡整合实时状态、可点击拷贝的 `本地 → SSH → 目标` 光纤链路连线（含握手脉冲及本地/远端精准红橙故障定位）以及底部内嵌遥测槽，实时呈现连接质量、往返时延、时延抖动、30 包滚动丢包率与带参考基线和光晕最新点的 16 点趋势图（**设置 → 通用** 或单条覆盖开启）。
 - **零凭据泄露的密钥 / 密码双认证模式。** 单条隧道可自由选择 **密钥认证**（复用 `ssh-agent`、`~/.ssh/config` 或指定私钥路径，强制 `BatchMode=yes`）与 **密码认证**（强制 `NumberOfPasswordPrompts=1` 并通过应用自身早期 `SSH_ASKPASS` 模式读取 `0o600` `credentials.json`，密码错误仅失败一次，绝不循环重试触发服务端 `fail2ban` 封禁）。
-- **套接字级就绪探针与实时 `stderr` 诊断抽屉。** 借助 Darwin `proc_pidfdinfo` 直接核验子进程本地监听套接字就绪状态，不向远端业务服务发送任何虚假 TCP 探测包；实时捕获远端目标端口拒连（`open failed`）与本地端口遮蔽告警，并在折叠抽屉内同时提供一键拷贝的加固 `/usr/bin/ssh` 完整命令预览与 64 KiB 循环 `stderr` 日志。
+- **套接字级就绪探针与明暗自适应 `stderr` 诊断抽屉。** 借助 Darwin `proc_pidfdinfo` 单次遍历核验子进程全部本地监听套接字就绪状态，不向远端业务服务发送任何虚假 TCP 探测包；实时捕获远端目标端口拒连（`open failed`）与本地端口遮蔽告警，并在明暗同色调内凹抽屉内提供一键拷贝的加固 `/usr/bin/ssh` 命令预览与带故障行高亮的 64 KiB 循环 `stderr` 日志。
 - **原生三栏设置窗口、免重启双语切换与更新检查。** 采用原生 `.preference` 工具栏（**隧道**、**通用**、**关于**），支持 English、`简体中文` 与跟随 macOS 免重启即时切换，集成登录时启动（`SMAppService`）以及可选的 GitHub Releases 版本检查与 Homebrew 升级命令一键拷贝。
 
 <p align="left">
-  <img src="assets/screenshots/settings-zh.png" alt="TunnelBar 设置窗口隧道页，展示已连接 Postgres 隧道的四列链路质量指标、16 点往返时延迷你趋势图、可点击端口拓扑条与密钥认证配置" width="840" />
+  <img src="assets/screenshots/settings-zh.png" alt="TunnelBar 设置窗口隧道页，展示分组侧边栏、一体化光学薄荷青链路与遥测仪表盘、实时 RTT 趋势图、行内分组与多规则本地转发配置" width="840" />
 </p>
 
 <p align="left">
-  <img src="assets/screenshots/diagnostics-zh.png" alt="TunnelBar 设置窗口诊断视图，展示密码认证配置、本地端口占用进程与 PID 定位、加固 OpenSSH 启动命令预览以及自动展开的 stderr 日志抽屉" width="840" />
+  <img src="assets/screenshots/diagnostics-zh.png" alt="TunnelBar 设置窗口诊断视图，展示密码认证、一键换口冲突恢复、左跳红色故障连线定位、加固 OpenSSH 启动命令预览以及同色调内凹高亮 stderr 日志抽屉" width="840" />
 </p>
 
 ## 典型使用场景
@@ -117,14 +117,14 @@ swift test
 - **独立的 `0o600` 凭据隔离与保留软链接的原子写入。** 隧道配置保存在 `~/.tunnelbar/config.json`（`0o700` 目录、`0o600` `O_EXCL` + `fsync` + `rename` 原子落盘并保留 dotfiles 软链接目标，内置 v1 到 v2 备份迁移及损坏/新版 schema 只读保护）。可选保存的 SSH 密码绝不写入 `config.json`、命令行 `argv` 或进程环境变量，而是独立存放于属主独占且拒绝软链接（`0o600` `O_NOFOLLOW`）的 `~/.tunnelbar/credentials.json` 中，并在删除隧道或切回密钥认证时立即擦除。
 - **加固的 `/usr/bin/ssh` 调用边界。** 每条隧道统一执行 `/usr/bin/ssh -n -N -L 127.0.0.1:<local>:<remoteBind>:<remote>`，强制设置 `ClearAllForwardings=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ForkAfterAuthentication=no`、`RemoteCommand=none`、`RequestTTY=no`、`ExitOnForwardFailure=yes`，并在目标主机前插入 `--` 阻断选项注入；内置自执行 `SSH_ASKPASS` 处理器严格拒绝主机指纹与 yes/no 确认提示，防止密码误回显。
 - **仅解析 `argv` 的孤儿回收与单实例文件锁。** 孤儿进程清理通过 Darwin `KERN_PROCARGS2` 严格按 `argc` 边界解析参数（绝不读取进程环境变量内存区），在发送 `SIGTERM` 及升级 `SIGKILL` 前双重核验 `uid`、`ppid == 1`、`/usr/bin/ssh` 与 `SetEnv=TUNNELBAR_TUNNEL_ID=<UUID>` 标记，杜绝 PID 复用误杀。启动时在 `~/.tunnelbar/instance.lock` 获取 `O_CLOEXEC | O_NOFOLLOW` 排他 `flock`，重复启动自动唤醒运行中实例并干净退出。
-- **macOS 系统权限说明（零额外权限要求）。** TunnelBar 不申请辅助功能（Accessibility）、屏幕录制、完全磁盘访问、浏览器 Cookie/钥匙串读取或特权 Helper/Root 权限；开启 **登录时启动** 时仅通过系统标准 `SMAppService` 注册当前用户登录项。
+- **macOS 系统权限说明（零额外权限要求）。** TunnelBar 不申请辅助功能（Accessibility）、输入监控（Input Monitoring）、屏幕录制、完全磁盘访问、浏览器 Cookie/钥匙串读取或特权 Helper/Root 权限——即使启用可选的全局弹窗快捷键也通过 Carbon `RegisterEventHotKey` 实现，无需任何系统授权；开启 **登录时启动** 时仅通过系统标准 `SMAppService` 注册当前用户登录项。
 
 ## 平台支持与验证状态
 
 | 项目 | 状态 |
 | --- | --- |
 | 构建目标 | macOS 14.0（Sonoma）及以上；Universal 二进制（`arm64` + `x86_64`）；零外部 Swift 包依赖。 |
-| 本机实测 | Apple silicon（`arm64`）、macOS 27.3（Build 26C62）、Swift 6.4.4 / Xcode.app（已通过 10 个测试套件共 77 项离线 XCTest、Universal 打包、`codesign --verify --strict`、`lipo` 与 `xcrun vtool` 校验）。 |
+| 本机实测 | Apple silicon（`arm64`）、macOS 27.3（Build 26C62）、Swift 6.4.4 / Xcode.app（已通过 11 个测试套件共 94 项离线 XCTest、明暗外观快照与对比度校验、Universal 打包、`codesign --verify --strict`、`lipo` 与 `xcrun vtool` 校验）。 |
 | 自动化 CI | 已配置面向 `macos-15`（Apple silicon）与 `macos-26-intel`（Intel）的 GitHub Actions 工作流，推送至 GitHub 后自动执行。 |
 | 待社区验证 | Intel Mac 实机图形界面交互，以及 macOS 14 / 15 实机运行；欢迎通过 GitHub Issues 反馈实测结果。 |
 | 界面语言 | 英文（默认）、简体中文（`zh-Hans`）及跟随 macOS。 |

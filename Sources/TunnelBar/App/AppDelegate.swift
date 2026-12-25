@@ -16,9 +16,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popoverState: PopoverVisibilityState?
     private var settingsWindowController: SettingsWindowController?
     private var statusItemController: StatusItemController?
+    private var globalHotKeyManager: GlobalHotKeyManager?
 
     private var activateObserver: NSObjectProtocol?
     private var localeObserver: NSObjectProtocol?
+    private var shortcutRecordingObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         switch InstanceLock.acquire() {
@@ -34,7 +36,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let configStore = ConfigStore()
         let localizer = Localizer(language: configStore.config.global.appLanguage)
         let tunnelStore = TunnelStore(configStore: configStore)
-        let workspaceModel = TunnelWorkspaceModel(store: tunnelStore, configStore: configStore, localizer: localizer)
+        let workspaceModel = TunnelWorkspaceModel(
+            store: tunnelStore,
+            configStore: configStore,
+            localizer: localizer,
+            uiStateDefaults: .standard,
+            sshAliasesProvider: { SSHConfigImporter.scanHostAliases() }
+        )
         let popoverState = PopoverVisibilityState()
         let settingsController = SettingsWindowController(workspaceModel: workspaceModel, localizer: localizer)
         let statusController = StatusItemController(
@@ -50,6 +58,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         settingsController.onWillShow = { [weak statusController] in statusController?.closePopover() }
 
+        let hotKeyManager = GlobalHotKeyManager { [weak statusController] in
+            statusController?.togglePopoverFromHotKey()
+        }
+
         self.configStore = configStore
         self.localizer = localizer
         self.tunnelStore = tunnelStore
@@ -57,9 +69,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.popoverState = popoverState
         self.settingsWindowController = settingsController
         self.statusItemController = statusController
+        self.globalHotKeyManager = hotKeyManager
 
         rebuildMainMenu()
         observeLocalization()
+        observeGlobalShortcut()
         observeInteractiveSurfaceVisibility()
         registerSystemObservers()
 
@@ -81,7 +95,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(localeObserver)
             self.localeObserver = nil
         }
+        if let shortcutRecordingObserver {
+            NotificationCenter.default.removeObserver(shortcutRecordingObserver)
+            self.shortcutRecordingObserver = nil
+        }
 
+        globalHotKeyManager?.stop()
+        globalHotKeyManager = nil
         workspaceModel?.flushValidIdleDraftsOnClose()
         tunnelStore?.disconnectAllForExit()
         instanceLock?.release()
@@ -169,6 +189,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func observeGlobalShortcut() {
+        guard let configStore, let globalHotKeyManager else { return }
+        let shortcut = withObservationTracking {
+            configStore.config.global.globalShortcut
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.observeGlobalShortcut()
+            }
+        }
+        _ = globalHotKeyManager.update(shortcut: shortcut)
+    }
+
     private func observeInteractiveSurfaceVisibility() {
         guard let popoverState, let workspaceModel, let tunnelStore else { return }
         let isVisible = withObservationTracking {
@@ -196,6 +228,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.localizer?.refreshSystemLanguage() }
+        }
+
+        shortcutRecordingObserver = NotificationCenter.default.addObserver(
+            forName: .tunnelBarShortcutRecordingChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let isRecording = (notification.object as? Bool) == true
+            Task { @MainActor [weak self] in
+                self?.globalHotKeyManager?.setSuspended(isRecording)
+            }
         }
     }
 }
