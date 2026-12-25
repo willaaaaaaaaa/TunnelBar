@@ -28,18 +28,102 @@ enum SettingsTab: String, CaseIterable, Sendable {
     }
 }
 
+struct ForwardRuleDraft: Identifiable, Equatable, Sendable {
+    enum Kind: String, CaseIterable, Equatable, Sendable {
+        case local
+        case dynamic
+    }
+
+    let id: UUID
+    var kind: Kind
+    var label: String
+    var localPortText: String
+    var remoteBindAddress: String
+    var remotePortText: String
+
+    init(
+        id: UUID = UUID(),
+        kind: Kind = .local,
+        label: String = "",
+        localPortText: String = "",
+        remoteBindAddress: String = "127.0.0.1",
+        remotePortText: String = ""
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.localPortText = localPortText
+        self.remoteBindAddress = remoteBindAddress
+        self.remotePortText = remotePortText
+    }
+
+    init(from rule: ForwardRule) {
+        self.id = rule.id
+        self.label = rule.label
+        switch rule.kind {
+        case let .local(localPort, remoteBindAddress, remotePort):
+            self.kind = .local
+            self.localPortText = localPort > 0 ? String(localPort) : ""
+            self.remoteBindAddress = remoteBindAddress
+            self.remotePortText = remotePort > 0 ? String(remotePort) : ""
+        case let .dynamic(localPort):
+            self.kind = .dynamic
+            self.localPortText = localPort > 0 ? String(localPort) : ""
+            self.remoteBindAddress = "127.0.0.1"
+            self.remotePortText = ""
+        case let .remote(remoteBindAddress, remotePort, _, localTargetPort):
+            self.kind = .local
+            self.localPortText = localTargetPort > 0 ? String(localTargetPort) : ""
+            self.remoteBindAddress = remoteBindAddress
+            self.remotePortText = remotePort > 0 ? String(remotePort) : ""
+        }
+    }
+
+    func parsedRule() -> ForwardRule {
+        switch kind {
+        case .local:
+            ForwardRule(
+                id: id,
+                label: label,
+                kind: .local(
+                    localPort: Int(localPortText) ?? 0,
+                    remoteBindAddress: remoteBindAddress,
+                    remotePort: Int(remotePortText) ?? 0
+                )
+            )
+        case .dynamic:
+            ForwardRule(
+                id: id,
+                label: label,
+                kind: .dynamic(localPort: Int(localPortText) ?? 0)
+            )
+        }
+    }
+
+    func matchesConnectionSpec(of persisted: ForwardRule) -> Bool {
+        let baseline = ForwardRuleDraft(from: persisted)
+        guard kind == baseline.kind, localPortText == baseline.localPortText else { return false }
+        switch kind {
+        case .local:
+            return remoteBindAddress == baseline.remoteBindAddress
+                && remotePortText == baseline.remotePortText
+        case .dynamic:
+            return true
+        }
+    }
+}
+
 struct TunnelDraft: Equatable, Identifiable, Sendable {
     let id: UUID
     var name: String
+    var group: String
     var host: String
     var sshPortText: String
     var user: String
     var authMethod: SSHAuthMethod
     var sshKeyPath: String
     var passwordText: String
-    var localPortText: String
-    var remoteBindAddress: String
-    var remotePortText: String
+    var rules: [ForwardRuleDraft]
     var enabled: Bool
     var autoReconnect: Bool?
     var probeConnectionQuality: Bool?
@@ -48,18 +132,52 @@ struct TunnelDraft: Equatable, Identifiable, Sendable {
 
     var effectiveSSHKeyPath: String { authMethod == .key ? sshKeyPath : "" }
 
+    var localPortText: String {
+        get { rules.first?.localPortText ?? "" }
+        set {
+            if rules.isEmpty {
+                rules = [ForwardRuleDraft(localPortText: newValue)]
+            } else {
+                rules[0].localPortText = newValue
+            }
+        }
+    }
+
+    var remoteBindAddress: String {
+        get { rules.first(where: { $0.kind == .local })?.remoteBindAddress ?? "127.0.0.1" }
+        set {
+            if let index = rules.firstIndex(where: { $0.kind == .local }) {
+                rules[index].remoteBindAddress = newValue
+            } else if rules.isEmpty {
+                rules = [ForwardRuleDraft(remoteBindAddress: newValue)]
+            }
+        }
+    }
+
+    var remotePortText: String {
+        get { rules.first(where: { $0.kind == .local })?.remotePortText ?? "" }
+        set {
+            if let index = rules.firstIndex(where: { $0.kind == .local }) {
+                rules[index].remotePortText = newValue
+            } else if rules.isEmpty {
+                rules = [ForwardRuleDraft(remotePortText: newValue)]
+            }
+        }
+    }
+
+    var primaryRemotePort: Int { Int(remotePortText) ?? 0 }
+
     init(from config: TunnelConfig, storedPassword: String = "", isStagedNew: Bool = false) {
         self.id = config.id
         self.name = config.name
+        self.group = config.group
         self.host = config.host
         self.sshPortText = config.sshPort.map(String.init) ?? ""
         self.user = config.user
         self.authMethod = config.authMethod
         self.sshKeyPath = config.sshKeyPath
         self.passwordText = storedPassword
-        self.localPortText = config.localPort > 0 ? String(config.localPort) : ""
-        self.remoteBindAddress = config.remoteBindAddress
-        self.remotePortText = config.remotePort > 0 ? String(config.remotePort) : ""
+        self.rules = config.rules.map(ForwardRuleDraft.init(from:))
         self.enabled = config.enabled
         self.autoReconnect = config.autoReconnect
         self.probeConnectionQuality = config.probeConnectionQuality
@@ -71,28 +189,27 @@ struct TunnelDraft: Equatable, Identifiable, Sendable {
         let authMaterialChanged = authMethod == .key
             ? sshKeyPath != persisted.sshKeyPath
             : passwordText != persistedPassword
+        let rulesChanged = rules.count != persisted.rules.count
+            || zip(rules, persisted.rules).contains { !$0.matchesConnectionSpec(of: $1) }
         return host != persisted.host
             || sshPortText != (persisted.sshPort.map(String.init) ?? "")
             || user != persisted.user
             || authMethod != persisted.authMethod
             || authMaterialChanged
-            || localPortText != String(persisted.localPort)
-            || remoteBindAddress != persisted.remoteBindAddress
-            || remotePortText != String(persisted.remotePort)
+            || rulesChanged
     }
 
     func parsedConfig() -> TunnelConfig {
         TunnelConfig(
             id: id,
             name: name,
+            group: group,
             host: host,
             sshPort: sshPortText.isEmpty ? nil : (Int(sshPortText) ?? 0),
             user: user,
             authMethod: authMethod,
             sshKeyPath: effectiveSSHKeyPath,
-            remotePort: Int(remotePortText) ?? 0,
-            localPort: Int(localPortText) ?? 0,
-            remoteBindAddress: remoteBindAddress,
+            rules: rules.map { $0.parsedRule() },
             enabled: enabled,
             autoReconnect: autoReconnect,
             probeConnectionQuality: probeConnectionQuality
@@ -106,22 +223,43 @@ struct TunnelDraft: Equatable, Identifiable, Sendable {
         if let syntaxError = SSHCommandBuilder.validateTargetSyntax(
             host: host,
             user: user,
-            remoteBindAddress: remoteBindAddress
+            remoteBindAddress: ""
         ) {
             return syntaxError
         }
 
-        if !localPortText.isEmpty {
-            guard let localPort = Int(localPortText), (1...65_535).contains(localPort) else {
-                return .invalidPort(Int(localPortText) ?? 0)
-            }
-            if let duplicate = siblings.first(where: { $0.id != id && $0.locallyBoundPorts.contains(localPort) }) {
-                return .duplicateLocalPort(port: localPort, otherTunnelName: duplicate.name)
+        if !sshPortText.isEmpty {
+            guard let sshPort = Int(sshPortText), (1...65_535).contains(sshPort) else {
+                return .invalidPort(Int(sshPortText) ?? 0)
             }
         }
-        for portText in [remotePortText, sshPortText] where !portText.isEmpty {
-            guard let port = Int(portText), (1...65_535).contains(port) else {
-                return .invalidPort(Int(portText) ?? 0)
+
+        var seenLocalPorts: Set<Int> = []
+        for rule in rules {
+            if rule.kind == .local,
+               let syntaxError = SSHCommandBuilder.validateTargetSyntax(
+                   host: "",
+                   user: "",
+                   remoteBindAddress: rule.remoteBindAddress
+               )
+            {
+                return syntaxError
+            }
+            if !rule.localPortText.isEmpty {
+                guard let localPort = Int(rule.localPortText), (1...65_535).contains(localPort) else {
+                    return .invalidPort(Int(rule.localPortText) ?? 0)
+                }
+                if !seenLocalPorts.insert(localPort).inserted {
+                    return .duplicateLocalPort(port: localPort, otherTunnelName: name)
+                }
+                if let duplicate = siblings.first(where: { $0.id != id && $0.locallyBoundPorts.contains(localPort) }) {
+                    return .duplicateLocalPort(port: localPort, otherTunnelName: duplicate.name)
+                }
+            }
+            if rule.kind == .local, !rule.remotePortText.isEmpty {
+                guard let remotePort = Int(rule.remotePortText), (1...65_535).contains(remotePort) else {
+                    return .invalidPort(Int(rule.remotePortText) ?? 0)
+                }
             }
         }
 
@@ -132,7 +270,12 @@ struct TunnelDraft: Equatable, Identifiable, Sendable {
             }
         }
         if host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .emptyHost }
-        if localPortText.isEmpty || remotePortText.isEmpty { return .emptyPorts }
+        if rules.isEmpty { return .emptyRules }
+        for rule in rules {
+            if rule.localPortText.isEmpty || (rule.kind == .local && rule.remotePortText.isEmpty) {
+                return .emptyPorts
+            }
+        }
         if authMethod == .password, passwordText.isEmpty { return .emptyPassword }
         return nil
     }
@@ -171,6 +314,18 @@ final class TunnelWorkspaceModel {
 
     var activeDraft: TunnelDraft? { selectedTunnelID.flatMap(draft(for:)) }
     var activeItem: TunnelItem? { selectedTunnelID.flatMap(store.item(for:)) }
+
+    var existingGroupNames: [String] {
+        var seen: Set<String> = []
+        var names: [String] = []
+        for item in store.items {
+            let normalized = item.config.normalizedGroup
+            if !normalized.isEmpty, seen.insert(normalized).inserted {
+                names.append(normalized)
+            }
+        }
+        return names
+    }
 
     func draft(for id: UUID) -> TunnelDraft? {
         if let staged = stagedNewDraft, staged.id == id { return staged }
@@ -226,6 +381,74 @@ final class TunnelWorkspaceModel {
         selectedTunnelID = fresh.id
     }
 
+    func stageImportedTunnel(_ config: TunnelConfig) {
+        guard !configStore.isReadOnly else { return }
+        if let previousID = selectedTunnelID {
+            flushPendingNameSave(for: previousID)
+            commitIdleDraftIfValid(for: previousID)
+        }
+        selectedTab = .tunnels
+        var imported = config
+        imported.id = UUID()
+        imported.enabled = false
+        imported.rules = imported.rules.isEmpty
+            ? [ForwardRule(kind: .local(localPort: 0, remoteBindAddress: "127.0.0.1", remotePort: 0))]
+            : imported.rules.map { ForwardRule(id: UUID(), label: $0.label, kind: $0.kind) }
+        stagedNewDraft = TunnelDraft(from: imported, storedPassword: "", isStagedNew: true)
+        selectedTunnelID = imported.id
+    }
+
+    func applyImport(_ config: TunnelConfig, to targetID: UUID? = nil) {
+        guard !configStore.isReadOnly else { return }
+        let resolvedID = targetID ?? selectedTunnelID
+        if let resolvedID, var staged = stagedNewDraft, staged.id == resolvedID {
+            let trimmedCurrentName = staged.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedCurrentName.isEmpty && !config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                staged.name = config.name
+            }
+            if staged.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !config.normalizedGroup.isEmpty {
+                staged.group = config.group
+            }
+            staged.host = config.host
+            staged.sshPortText = config.sshPort.map(String.init) ?? ""
+            staged.user = config.user
+            staged.authMethod = config.authMethod
+            staged.sshKeyPath = config.sshKeyPath
+            if !config.rules.isEmpty {
+                staged.rules = config.rules.map { ForwardRuleDraft(from: ForwardRule(id: UUID(), label: $0.label, kind: $0.kind)) }
+            }
+            staged.hasAttemptedSave = false
+            stagedNewDraft = staged
+            selectedTab = .tunnels
+            selectedTunnelID = staged.id
+            return
+        }
+        if let resolvedID, let item = store.item(for: resolvedID) {
+            if item.config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                updateName(for: resolvedID, name: config.name)
+            }
+            if item.config.normalizedGroup.isEmpty && !config.normalizedGroup.isEmpty {
+                updateGroup(for: resolvedID, group: config.group)
+            }
+            updateConnectionField(for: resolvedID) { draft in
+                draft.host = config.host
+                draft.sshPortText = config.sshPort.map(String.init) ?? ""
+                draft.user = config.user
+                draft.authMethod = config.authMethod
+                draft.sshKeyPath = config.sshKeyPath
+                if !config.rules.isEmpty {
+                    draft.rules = config.rules.map { ForwardRuleDraft(from: ForwardRule(id: UUID(), label: $0.label, kind: $0.kind)) }
+                }
+            }
+            selectedTab = .tunnels
+            selectedTunnelID = resolvedID
+            return
+        }
+        stageImportedTunnel(config)
+    }
+
     func discardStagedNewTunnel() {
         guard let staged = stagedNewDraft else { return }
         stagedNewDraft = nil
@@ -268,12 +491,17 @@ final class TunnelWorkspaceModel {
         store.applyMetadataUpdate(item.config, persist: true)
     }
 
+    func updateGroup(for id: UUID, group: String) {
+        updateMetadata(for: id) { $0.group = group }
+    }
+
     func updateMetadata(for id: UUID, _ mutate: (inout TunnelDraft) -> Void) {
         mutateDraft(for: id, mutate: mutate) { item, current in
             pendingNameSaveTasks.removeValue(forKey: id)?.cancel()
             pendingNameSaveIDs.remove(id)
             var updated = item.config
             updated.name = current.name
+            updated.group = current.group
             updated.enabled = current.enabled
             updated.autoReconnect = current.autoReconnect
             updated.probeConnectionQuality = current.probeConnectionQuality
@@ -326,7 +554,25 @@ final class TunnelWorkspaceModel {
         var copy = source
         copy.id = UUID()
         copy.name = copiedName
-        copy.localPort = nextAvailableLocalPort(startingAt: source.localPort + 1)
+        var reservedPorts = Set(store.items.flatMap(\.config.locallyBoundPorts))
+        copy.rules = source.rules.map { rule in
+            switch rule.kind {
+            case let .local(localPort, remoteBindAddress, remotePort):
+                let freshPort = nextAvailableLocalPort(startingAt: localPort + 1, excluding: reservedPorts)
+                reservedPorts.insert(freshPort)
+                return ForwardRule(
+                    id: UUID(),
+                    label: rule.label,
+                    kind: .local(localPort: freshPort, remoteBindAddress: remoteBindAddress, remotePort: remotePort)
+                )
+            case let .dynamic(localPort):
+                let freshPort = nextAvailableLocalPort(startingAt: localPort + 1, excluding: reservedPorts)
+                reservedPorts.insert(freshPort)
+                return ForwardRule(id: UUID(), label: rule.label, kind: .dynamic(localPort: freshPort))
+            case .remote:
+                return ForwardRule(id: UUID(), label: rule.label, kind: rule.kind)
+            }
+        }
         copy.enabled = false
 
         if source.authMethod == .password {
@@ -447,11 +693,17 @@ final class TunnelWorkspaceModel {
         }
     }
 
-    private func nextAvailableLocalPort(startingAt preferred: Int = 8080) -> Int {
-        let used = Set(store.items.flatMap(\.config.locallyBoundPorts))
-        var candidate = max(1024, min(preferred, 65_535))
-        while used.contains(candidate), candidate < 65_535 { candidate += 1 }
-        if !used.contains(candidate) { return candidate }
-        return (8080...65_535).first { !used.contains($0) } ?? 8080
+    private func nextAvailableLocalPort(startingAt preferred: Int = 8080, excluding extraReserved: Set<Int> = []) -> Int {
+        let used = Set(store.items.flatMap(\.config.locallyBoundPorts)).union(extraReserved)
+        let start = (1_024...65_535).contains(preferred) ? preferred : 1_024
+        for candidate in start...65_535 where !used.contains(candidate) {
+            return candidate
+        }
+        if start > 1_024 {
+            for candidate in 1_024..<start where !used.contains(candidate) {
+                return candidate
+            }
+        }
+        return 8080
     }
 }

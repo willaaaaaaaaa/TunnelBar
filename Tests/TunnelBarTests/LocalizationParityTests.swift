@@ -228,6 +228,17 @@ final class LocalizationParityTests: XCTestCase {
             .corruptPayload,
             .posix(EACCES),
         ]
+        let importErrors: [SSHImportError] = [
+            .emptyInput,
+            .unterminatedQuote,
+            .remoteForwardUnsupported,
+            .missingHost,
+            .missingForwards,
+            .invalidForwardSpec("bad:spec"),
+            .invalidPort("99999"),
+            .invalidTargetSyntax,
+            .missingOptionArgument("-L"),
+        ]
 
         for lang in [AppLanguage.english, AppLanguage.simplifiedChinese] {
             localizer.language = lang
@@ -255,6 +266,11 @@ final class LocalizationParityTests: XCTestCase {
                 let text = localizer.describe(credError)
                 XCTAssertFalse(text.isEmpty)
                 XCTAssertFalse(text.hasPrefix("error."), "Untranslated key for \(credError) in \(lang): \(text)")
+            }
+            for importError in importErrors {
+                let text = localizer.describe(importError)
+                XCTAssertFalse(text.isEmpty)
+                XCTAssertFalse(text.hasPrefix("error."), "Untranslated key for \(importError) in \(lang): \(text)")
             }
         }
     }

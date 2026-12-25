@@ -12,10 +12,12 @@ All notable changes to TunnelBar are documented here. This project follows Seman
 - Multi-rule `-L` and local dynamic SOCKS5 `-D` OpenSSH argument generation and validation (`InvalidConfigReason.emptyRules`, `InvalidConfigReason.unsupportedForwardType`, intra-tunnel and cross-tunnel duplicate local port detection, and localized `en` / `zh-Hans` messages).
 - Single-pass multi-port `SocketReadinessProbe.isListening(pid:localPorts:)`, `PortInspector.isHealthy(pid:localPorts:)`, `PortInspector.preflightLocalPorts(_:excludingPIDs:)`, `PortInspector.detectPortShadowing(ports:excludingPIDs:)`, and `PortInspector.nextAvailableLocalPort(startingAfter:excluding:)`.
 - Data-driven group batch controls (`connectGroup(_:)`, `disconnectGroup(_:)`, `canConnectGroup(_:)`, `canDisconnectGroup(_:)`) on `TunnelStore` with same-host 60ms stagger, plus multi-port `StderrClassifier.classify` and `.dynamic`-safe `detectRemoteTargetRefused`.
+- Zero-nag SSH onboarding (`SSHConfigImporter` and `SSHImportSheet` in `TunnelsPane` / `TunnelEditView`) with a shell-aware `ssh` / `autossh` command paste parser supporting multiple `-L` and `-D` rules (including IPv6 bracketed targets, quoted `-i` paths, `-p`, `-l`, `user@host`, and `-o` options while rejecting `-R` and leading-dash target injection), an in-memory `~/.ssh/config` and `Include` glob `Host` alias scanner (depth `<= 4`, max 64 visited files, `(st_dev, st_ino)` cycle protection), and lazy single-alias `/usr/bin/ssh -G` preview with upfront `LocalForward` / `DynamicForward` collision warnings and alias-versus-detached-host import.
+- Schema v3 multi-rule `ForwardRuleDraft` and `TunnelDraft.group` plumbing in `TunnelWorkspaceModel`, `TunnelsPane`, and `TunnelEditView` with intra-tunnel and sibling duplicate local-port validation, metadata-only `updateGroup(for:group:)` updates, `stageImportedTunnel` / `applyImport` helpers, multi-port duplication, and localized `en` / `zh-Hans` strings.
 
 ### Changed
 
-- Updated `AGENTS.md` and `docs/design/architecture.md` for Schema v3, local `-D` SOCKS5 support, multi-rule forwarding, and group batch controls.
+- Updated `AGENTS.md` and `docs/design/architecture.md` for Schema v3, local `-D` SOCKS5 support, multi-rule forwarding, group batch controls, and `SSHConfigImporter` zero-nag import flows.
 - Updated `docs/design/compatibility-and-distribution.md` to document automated Stage 1 Homebrew Tap updates and the `--sign-identity` signing hook.
 
 ## [1.0.0] - 2026-12-21

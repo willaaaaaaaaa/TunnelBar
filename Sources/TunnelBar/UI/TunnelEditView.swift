@@ -6,15 +6,17 @@ struct TunnelEditView: View {
 
     let workspaceModel: TunnelWorkspaceModel
     let tunnelID: UUID
+    var onOpenImportSheet: ((SSHImportSheetTab) -> Void)? = nil
 
     private enum ConnectionField: Hashable {
-        case host, user, sshKeyPath, password, remoteBindAddress
+        case host, user, sshKeyPath, password, ruleRemoteBindAddress(UUID)
     }
 
     @FocusState private var focusedConnectionField: ConnectionField?
     @State private var isPasswordRevealed = false
     @State private var isHoveringLocalNode = false
     @State private var isDiagnosticsExpanded = false
+    @State private var quickPasteError: String?
     @State private var localCopyFeedback = CopyFeedback()
     @State private var commandCopyFeedback = CopyFeedback()
 
@@ -34,6 +36,9 @@ struct TunnelEditView: View {
                         heroStatusCard(item: item, draft: draft, validationError: validationError)
                     } else {
                         stagedNewHeaderCard(draft: draft)
+                        if !configStore.isReadOnly {
+                            stagedNewQuickImportBar()
+                        }
                     }
                     if !draft.isStagedNew, isDirty, isActive {
                         pendingChangesBanner(validationError: validationError)
@@ -61,6 +66,7 @@ struct TunnelEditView: View {
             }
             .onDisappear {
                 isPasswordRevealed = false
+                quickPasteError = nil
                 localCopyFeedback.reset()
                 commandCopyFeedback.reset()
             }
@@ -70,7 +76,7 @@ struct TunnelEditView: View {
     private func shouldShowValidationError(_ reason: InvalidConfigReason, for draft: TunnelDraft) -> Bool {
         guard draft.isStagedNew, !draft.hasAttemptedSave else { return true }
         switch reason {
-        case .emptyHost, .emptyPorts, .emptyPassword: return false
+        case .emptyHost, .emptyPorts, .emptyRules, .emptyPassword: return false
         default: return true
         }
     }
@@ -276,7 +282,7 @@ struct TunnelEditView: View {
         {
             localizer("tunnels.new_default_name")
         } else {
-            TunnelStatusFormatter.displayName(name: draft.name, host: draft.host, remotePort: Int(draft.remotePortText) ?? 0, localizer: localizer)
+            TunnelStatusFormatter.displayName(name: draft.name, host: draft.host, remotePort: draft.primaryRemotePort, localizer: localizer)
         }
 
         return HStack(spacing: 10) {
@@ -299,6 +305,63 @@ struct TunnelEditView: View {
         }
         .padding(14)
         .roundedCardSurface(cornerRadius: 12, fill: Color.accentColor.opacity(0.08), border: Color.accentColor.opacity(0.24))
+    }
+
+    private func stagedNewQuickImportBar() -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button { pasteSSHCommandFromClipboard() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.on.clipboard").font(.system(size: 11, weight: .medium))
+                        Text(verbatim: localizer("tunnels.import.quick_paste"))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if let onOpenImportSheet {
+                    Button {
+                        quickPasteError = nil
+                        onOpenImportSheet(.sshConfig)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.and.arrow.down").font(.system(size: 11, weight: .medium))
+                            Text(verbatim: localizer("tunnels.import.quick_ssh_config"))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            if let quickPasteError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(nsColor: .systemRed))
+                    Text(verbatim: quickPasteError)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(nsColor: .systemRed))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .roundedCardSurface(cornerRadius: 9)
+    }
+
+    private func pasteSSHCommandFromClipboard() {
+        let raw = NSPasteboard.general.string(forType: .string) ?? ""
+        switch SSHConfigImporter.parseCommand(raw) {
+        case let .success(parsed):
+            quickPasteError = nil
+            workspaceModel.applyImport(parsed.toTunnelConfig(), to: tunnelID)
+        case let .failure(error):
+            quickPasteError = localizer.describe(error)
+        }
     }
 
     private func pendingChangesBanner(validationError: InvalidConfigReason?) -> some View {
@@ -327,12 +390,26 @@ struct TunnelEditView: View {
 
     private func topologyStrip(draft: TunnelDraft, isConnected: Bool) -> some View {
         let parsed = draft.parsedConfig()
-        let copyValue = (1...65_535).contains(parsed.localPort) ? "127.0.0.1:\(parsed.localPort)" : nil
+        let firstRule = draft.rules.first
+        let primaryLocalText = firstRule?.localPortText ?? ""
+        let extraCountSuffix = draft.rules.count > 1 ? " +\(draft.rules.count - 1)" : ""
+        let localEndpoint = "127.0.0.1:\(primaryLocalText.isEmpty ? "—" : primaryLocalText)\(extraCountSuffix)"
+        let copyValue: String? = if let firstParsed = parsed.rules.first, let port = firstParsed.localBoundPort, (1...65_535).contains(port) {
+            firstParsed.isDynamic ? "socks5h://127.0.0.1:\(port)" : "127.0.0.1:\(port)"
+        } else {
+            nil
+        }
         let sshHost = TunnelStatusFormatter.displayTarget(for: parsed)
+        let remoteEndpoint: String = switch firstRule?.kind {
+        case .dynamic:
+            "SOCKS5"
+        case .local, .none:
+            "\(parsed.bracketedRemoteBindAddress):\(firstRule?.remotePortText.isEmpty == false ? firstRule!.remotePortText : "—")"
+        }
 
         return HStack(spacing: 6) {
             localTopologyNode(
-                endpoint: "127.0.0.1:\(draft.localPortText.isEmpty ? "—" : draft.localPortText)",
+                endpoint: localEndpoint,
                 copyValue: copyValue,
                 isConnected: isConnected
             )
@@ -341,7 +418,7 @@ struct TunnelEditView: View {
             Image(systemName: "arrow.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
             topologyNode(
                 tag: localizer("tunnels.topology.remote"),
-                endpoint: "\(parsed.bracketedRemoteBindAddress):\(draft.remotePortText.isEmpty ? "—" : draft.remotePortText)"
+                endpoint: remoteEndpoint
             )
         }
     }
@@ -449,16 +526,60 @@ struct TunnelEditView: View {
         return InspectorSection(title: localizer("tunnels.section.ssh_server")) {
             InspectorGroupedCard {
                 InspectorRow(label: localizer("tunnels.field.name")) {
-                    TextField(
-                        "",
-                        text: Binding(get: { draft.name }, set: { workspaceModel.updateName(for: tunnelID, name: $0) }),
-                        prompt: Text(verbatim: localizer("tunnels.field.name.placeholder")).foregroundStyle(.tertiary)
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(isReadOnly)
-                    .onSubmit {
-                        if draft.isStagedNew { workspaceModel.commitOnSubmit(for: tunnelID) }
-                        else { workspaceModel.flushPendingNameSave(for: tunnelID) }
+                    HStack(spacing: 8) {
+                        TextField(
+                            "",
+                            text: Binding(get: { draft.name }, set: { workspaceModel.updateName(for: tunnelID, name: $0) }),
+                            prompt: Text(verbatim: localizer("tunnels.field.name.placeholder")).foregroundStyle(.tertiary)
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(isReadOnly)
+                        .onSubmit {
+                            if draft.isStagedNew { workspaceModel.commitOnSubmit(for: tunnelID) }
+                            else { workspaceModel.flushPendingNameSave(for: tunnelID) }
+                        }
+
+                        HStack(spacing: 4) {
+                            TextField(
+                                "",
+                                text: Binding(
+                                    get: { draft.group },
+                                    set: { workspaceModel.updateGroup(for: tunnelID, group: $0) }
+                                ),
+                                prompt: Text(verbatim: localizer("tunnels.field.group.placeholder")).foregroundStyle(.tertiary)
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(isReadOnly)
+                            .frame(width: 132)
+                            .onSubmit {
+                                if draft.isStagedNew { workspaceModel.commitOnSubmit(for: tunnelID) }
+                            }
+
+                            let existingGroups = workspaceModel.existingGroupNames
+                            if !existingGroups.isEmpty {
+                                Menu {
+                                    ForEach(existingGroups, id: \.self) { groupName in
+                                        Button(groupName) {
+                                            workspaceModel.updateGroup(for: tunnelID, group: groupName)
+                                        }
+                                    }
+                                    if !draft.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Divider()
+                                        Button(localizer("tunnels.field.group.clear")) {
+                                            workspaceModel.updateGroup(for: tunnelID, group: "")
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .frame(width: 20, height: 22)
+                                }
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                                .disabled(isReadOnly)
+                            }
+                        }
                     }
                 }
 
@@ -481,8 +602,14 @@ struct TunnelEditView: View {
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                                 .fixedSize()
-                            portField(placeholder: "22", draft: draft, get: \.sshPortText, set: { $0.sshPortText = $1 }, isReadOnly: isReadOnly)
-                                .frame(width: 78)
+                            PortTextField(
+                                placeholder: "22",
+                                text: connectionBinding(draft, get: \.sshPortText) { $0.sshPortText = $1 },
+                                isDisabled: isReadOnly,
+                                onSubmit: { workspaceModel.commitOnSubmit(for: tunnelID) },
+                                onEndEditing: { if !draft.isStagedNew { workspaceModel.commitIdleDraftIfValid(for: tunnelID) } }
+                            )
+                            .frame(width: 78)
                         }
                     }
                 }
@@ -577,47 +704,34 @@ struct TunnelEditView: View {
         let isReadOnly = configStore.isReadOnly
         return InspectorSection(title: localizer("tunnels.section.port_forwarding")) {
             InspectorGroupedCard {
-                InspectorRow(label: localizer("tunnels.field.local_port")) {
-                    HStack(spacing: 12) {
-                        portField(
-                            placeholder: localizer("tunnels.field.local_port.placeholder"),
-                            draft: draft,
-                            get: \.localPortText,
-                            set: { $0.localPortText = $1 },
-                            isReadOnly: isReadOnly
-                        )
-                        .frame(maxWidth: .infinity)
-
-                        HStack(spacing: 8) {
-                            Text(verbatim: localizer("tunnels.field.remote_port"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .fixedSize()
-                            portField(
-                                placeholder: localizer("tunnels.field.remote_port.placeholder"),
-                                draft: draft,
-                                get: \.remotePortText,
-                                set: { $0.remotePortText = $1 },
-                                isReadOnly: isReadOnly
-                            )
-                            .frame(maxWidth: .infinity)
+                VStack(spacing: 0) {
+                    ForEach(Array(draft.rules.enumerated()), id: \.element.id) { index, rule in
+                        if index > 0 {
+                            Divider().opacity(0.45)
                         }
+                        forwardRuleRow(rule: rule, draft: draft, isReadOnly: isReadOnly)
                     }
-                }
 
-                Divider().opacity(0.55)
+                    Divider().opacity(0.45)
 
-                InspectorRow(label: localizer("tunnels.field.remote_bind")) {
-                    TextField(
-                        "",
-                        text: connectionBinding(draft, get: \.remoteBindAddress) { $0.remoteBindAddress = $1 },
-                        prompt: Text(verbatim: localizer("tunnels.field.remote_bind.placeholder")).foregroundStyle(.tertiary)
-                    )
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(isReadOnly)
-                    .focused($focusedConnectionField, equals: .remoteBindAddress)
-                    .onSubmit { workspaceModel.commitOnSubmit(for: tunnelID) }
+                    HStack {
+                        Button {
+                            workspaceModel.updateConnectionField(for: tunnelID) {
+                                $0.rules.append(ForwardRuleDraft())
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus.circle").font(.system(size: 11.5))
+                                Text(verbatim: localizer("tunnels.rules.add"))
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(isReadOnly)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
                 }
 
                 Divider().opacity(0.55)
@@ -658,6 +772,111 @@ struct TunnelEditView: View {
                 )
             }
         }
+    }
+
+    private func forwardRuleRow(rule: ForwardRuleDraft, draft: TunnelDraft, isReadOnly: Bool) -> some View {
+        let ruleID = rule.id
+        let kindBinding = Binding<ForwardRuleDraft.Kind>(
+            get: { draft.rules.first(where: { $0.id == ruleID })?.kind ?? rule.kind },
+            set: { newKind in
+                workspaceModel.updateConnectionField(for: tunnelID) { current in
+                    guard let idx = current.rules.firstIndex(where: { $0.id == ruleID }) else { return }
+                    current.rules[idx].kind = newKind
+                }
+                if !draft.isStagedNew { workspaceModel.commitIdleDraftIfValid(for: tunnelID) }
+            }
+        )
+
+        return HStack(spacing: 8) {
+            Picker(selection: kindBinding) {
+                Text(verbatim: localizer("tunnels.rules.kind.local")).tag(ForwardRuleDraft.Kind.local)
+                Text(verbatim: localizer("tunnels.rules.kind.dynamic")).tag(ForwardRuleDraft.Kind.dynamic)
+            } label: {
+                Text(verbatim: localizer("tunnels.rules.kind.label"))
+            }
+            .labelsHidden()
+            .frame(width: 96)
+            .disabled(isReadOnly)
+
+            PortTextField(
+                placeholder: localizer("tunnels.field.local_port.placeholder"),
+                text: ruleStringBinding(draft: draft, ruleID: ruleID, get: \.localPortText) { $0.localPortText = $1 },
+                isDisabled: isReadOnly,
+                onSubmit: { workspaceModel.commitOnSubmit(for: tunnelID) },
+                onEndEditing: { if !draft.isStagedNew { workspaceModel.commitIdleDraftIfValid(for: tunnelID) } }
+            )
+            .frame(width: 82)
+
+            Image(systemName: "arrow.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.tertiary)
+
+            if rule.kind == .local {
+                TextField(
+                    "",
+                    text: ruleStringBinding(draft: draft, ruleID: ruleID, get: \.remoteBindAddress) { $0.remoteBindAddress = $1 },
+                    prompt: Text(verbatim: localizer("tunnels.field.remote_bind.placeholder")).foregroundStyle(.tertiary)
+                )
+                .font(.system(size: 12.5, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .disabled(isReadOnly)
+                .focused($focusedConnectionField, equals: .ruleRemoteBindAddress(ruleID))
+                .onSubmit { workspaceModel.commitOnSubmit(for: tunnelID) }
+
+                Text(verbatim: ":")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+
+                PortTextField(
+                    placeholder: localizer("tunnels.field.remote_port.placeholder"),
+                    text: ruleStringBinding(draft: draft, ruleID: ruleID, get: \.remotePortText) { $0.remotePortText = $1 },
+                    isDisabled: isReadOnly,
+                    onSubmit: { workspaceModel.commitOnSubmit(for: tunnelID) },
+                    onEndEditing: { if !draft.isStagedNew { workspaceModel.commitIdleDraftIfValid(for: tunnelID) } }
+                )
+                .frame(width: 82)
+            } else {
+                Text(verbatim: localizer("tunnels.rules.dynamic_summary"))
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if draft.rules.count > 1 {
+                Button {
+                    workspaceModel.updateConnectionField(for: tunnelID) { current in
+                        current.rules.removeAll { $0.id == ruleID }
+                    }
+                    if !draft.isStagedNew { workspaceModel.commitIdleDraftIfValid(for: tunnelID) }
+                } label: {
+                    Image(systemName: "minus.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .disabled(isReadOnly)
+                .help(localizer("tunnels.rules.remove"))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7.5)
+    }
+
+    private func ruleStringBinding(
+        draft: TunnelDraft,
+        ruleID: UUID,
+        get: KeyPath<ForwardRuleDraft, String>,
+        set: @escaping (inout ForwardRuleDraft, String) -> Void
+    ) -> Binding<String> {
+        Binding(
+            get: { draft.rules.first(where: { $0.id == ruleID })?[keyPath: get] ?? "" },
+            set: { newValue in
+                workspaceModel.updateConnectionField(for: tunnelID) { current in
+                    guard let idx = current.rules.firstIndex(where: { $0.id == ruleID }) else { return }
+                    set(&current.rules[idx], newValue)
+                }
+            }
+        )
     }
 
     private func diagnosticsSection(draft: TunnelDraft, item: TunnelItem?) -> some View {
@@ -739,22 +958,6 @@ struct TunnelEditView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
-    }
-
-    private func portField(
-        placeholder: String,
-        draft: TunnelDraft,
-        get: KeyPath<TunnelDraft, String>,
-        set: @escaping (inout TunnelDraft, String) -> Void,
-        isReadOnly: Bool
-    ) -> some View {
-        PortTextField(
-            placeholder: placeholder,
-            text: connectionBinding(draft, get: get, set: set),
-            isDisabled: isReadOnly,
-            onSubmit: { workspaceModel.commitOnSubmit(for: tunnelID) },
-            onEndEditing: { if !draft.isStagedNew { workspaceModel.commitIdleDraftIfValid(for: tunnelID) } }
-        )
     }
 
     private func triStatePickerRow(

@@ -171,6 +171,20 @@ final class Localizer {
         }
     }
 
+    func describe(_ error: SSHImportError) -> String {
+        switch error {
+        case .emptyInput: self("error.import.empty_input")
+        case .unterminatedQuote: self("error.import.unterminated_quote")
+        case .remoteForwardUnsupported: self("error.import.remote_forward_unsupported")
+        case .missingHost: self("error.import.missing_host")
+        case .missingForwards: self("error.import.missing_forwards")
+        case let .invalidForwardSpec(spec): self("error.import.invalid_forward_spec", spec)
+        case let .invalidPort(rawPort): self("error.import.invalid_port", rawPort)
+        case .invalidTargetSyntax: self("error.import.invalid_target_syntax")
+        case let .missingOptionArgument(flag): self("error.import.missing_option_argument", flag)
+        }
+    }
+
     func describe(_ failure: UpdateCheckFailure) -> String {
         switch failure {
         case let .rateLimited(statusCode): self("about.updates.failed.rate_limit", Int64(statusCode))

@@ -1,17 +1,37 @@
+import AppKit
 import SwiftUI
+
+enum SSHImportSheetTab: String, CaseIterable, Identifiable, Sendable {
+    case pasteCommand
+    case sshConfig
+
+    var id: String { rawValue }
+}
+
+private struct SSHImportSheetPresentation: Identifiable {
+    let id = UUID()
+    let initialTab: SSHImportSheetTab
+    let applyToActiveDraft: Bool
+}
 
 struct TunnelsPane: View {
     @Environment(Localizer.self) private var localizer
 
     let workspaceModel: TunnelWorkspaceModel
     @State private var pendingDeleteID: UUID?
+    @State private var importSheet: SSHImportSheetPresentation?
 
     private var store: TunnelStore { workspaceModel.store }
     private var configStore: ConfigStore { workspaceModel.configStore }
 
     private var pendingDeleteName: String {
         guard let id = pendingDeleteID, let item = store.item(for: id) else { return localizer("tunnel.untitled") }
-        return TunnelStatusFormatter.displayName(name: item.config.name, host: item.config.host, remotePort: item.config.remotePort, localizer: localizer)
+        return TunnelStatusFormatter.displayName(
+            name: item.config.name,
+            host: item.config.host,
+            remotePort: item.config.remotePort,
+            localizer: localizer
+        )
     }
 
     var body: some View {
@@ -21,6 +41,16 @@ struct TunnelsPane: View {
             inspector.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear { workspaceModel.ensureValidSelection() }
+        .sheet(item: $importSheet) { presentation in
+            SSHImportSheet(initialTab: presentation.initialTab) { importedConfig in
+                if presentation.applyToActiveDraft {
+                    workspaceModel.applyImport(importedConfig)
+                } else {
+                    workspaceModel.stageImportedTunnel(importedConfig)
+                }
+            }
+            .environment(localizer)
+        }
         .alert(
             Text(verbatim: localizer("tunnels.delete_confirm.title", pendingDeleteName)),
             isPresented: Binding(get: { pendingDeleteID != nil }, set: { if !$0 { pendingDeleteID = nil } })
@@ -46,16 +76,14 @@ struct TunnelsPane: View {
                         let displayName = TunnelStatusFormatter.displayName(
                             name: draft?.name ?? item.config.name,
                             host: draft?.host ?? item.config.host,
-                            remotePort: draft.flatMap { Int($0.remotePortText) } ?? item.config.remotePort,
+                            remotePort: draft?.primaryRemotePort ?? item.config.remotePort,
                             localizer: localizer
                         )
+                        let subtitle = draft.map { sidebarSubtitle(rules: $0.rules, host: $0.host) }
+                            ?? sidebarSubtitle(config: item.config)
                         SidebarRowChrome(
                             title: displayName,
-                            subtitle: sidebarSubtitle(
-                                localPort: draft?.localPortText ?? String(item.config.localPort),
-                                remotePort: draft?.remotePortText ?? String(item.config.remotePort),
-                                host: draft?.host ?? item.config.host
-                            ),
+                            subtitle: subtitle,
                             isSelected: workspaceModel.selectedTunnelID == item.id,
                             showsDirtyDot: workspaceModel.isDirty(id: item.id),
                             onSelect: { workspaceModel.selectTunnel(id: item.id) },
@@ -97,11 +125,16 @@ struct TunnelsPane: View {
                         let stagedName = (staged.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             && staged.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             ? localizer("tunnels.new_default_name")
-                            : TunnelStatusFormatter.displayName(name: staged.name, host: staged.host, remotePort: Int(staged.remotePortText) ?? 0, localizer: localizer)
+                            : TunnelStatusFormatter.displayName(
+                                name: staged.name,
+                                host: staged.host,
+                                remotePort: staged.primaryRemotePort,
+                                localizer: localizer
+                            )
 
                         SidebarRowChrome(
                             title: stagedName,
-                            subtitle: sidebarSubtitle(localPort: staged.localPortText, remotePort: staged.remotePortText, host: staged.host),
+                            subtitle: sidebarSubtitle(rules: staged.rules, host: staged.host),
                             isSelected: workspaceModel.selectedTunnelID == staged.id,
                             showsDirtyDot: true,
                             onSelect: { workspaceModel.selectTunnel(id: staged.id) },
@@ -143,6 +176,18 @@ struct TunnelsPane: View {
             .help(localizer("tunnels.add"))
 
             Button {
+                importSheet = SSHImportSheetPresentation(initialTab: .pasteCommand, applyToActiveDraft: false)
+            } label: {
+                Image(systemName: "square.and.arrow.down")
+                    .font(.system(size: 11.5))
+                    .frame(width: 28, height: 26)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(configStore.isReadOnly)
+            .help(localizer("tunnels.import.button_help"))
+
+            Button {
                 guard let id = workspaceModel.selectedTunnelID else { return }
                 if workspaceModel.stagedNewDraft?.id == id { workspaceModel.discardStagedNewTunnel() }
                 else { pendingDeleteID = id }
@@ -162,19 +207,39 @@ struct TunnelsPane: View {
     @ViewBuilder
     private var inspector: some View {
         if let selectedID = workspaceModel.selectedTunnelID, workspaceModel.draft(for: selectedID) != nil {
-            TunnelEditView(workspaceModel: workspaceModel, tunnelID: selectedID).id(selectedID)
+            TunnelEditView(
+                workspaceModel: workspaceModel,
+                tunnelID: selectedID,
+                onOpenImportSheet: { tab in
+                    importSheet = SSHImportSheetPresentation(initialTab: tab, applyToActiveDraft: true)
+                }
+            )
+            .id(selectedID)
         } else if store.items.isEmpty && workspaceModel.stagedNewDraft == nil {
             VStack(spacing: 12) {
                 Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 32, weight: .light)).foregroundStyle(.tertiary)
                 Text(verbatim: localizer("tunnels.empty.title")).font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary)
-                Button { workspaceModel.stageNewTunnel() } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
-                        Text(verbatim: localizer("tunnels.add"))
+                HStack(spacing: 8) {
+                    Button { workspaceModel.stageNewTunnel() } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
+                            Text(verbatim: localizer("tunnels.add"))
+                        }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(configStore.isReadOnly)
+
+                    Button {
+                        importSheet = SSHImportSheetPresentation(initialTab: .pasteCommand, applyToActiveDraft: false)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "square.and.arrow.down").font(.system(size: 11, weight: .semibold))
+                            Text(verbatim: localizer("tunnels.import.button"))
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(configStore.isReadOnly)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(configStore.isReadOnly)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -185,10 +250,27 @@ struct TunnelsPane: View {
         }
     }
 
-    private func sidebarSubtitle(localPort: String, remotePort: String, host: String) -> String {
+    private func sidebarSubtitle(config: TunnelConfig) -> String {
+        sidebarSubtitle(rules: config.rules.map(ForwardRuleDraft.init(from:)), host: config.host)
+    }
+
+    private func sidebarSubtitle(rules: [ForwardRuleDraft], host: String) -> String {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ports = ":\(localPort.isEmpty ? "—" : localPort) → \(remotePort.isEmpty ? "—" : remotePort)"
-        return trimmedHost.isEmpty ? ports : "\(ports) · \(trimmedHost)"
+        let primarySummary: String
+        if let first = rules.first {
+            let localText = first.localPortText.isEmpty ? "—" : first.localPortText
+            switch first.kind {
+            case .local:
+                let remoteText = first.remotePortText.isEmpty ? "—" : first.remotePortText
+                primarySummary = ":\(localText) → \(remoteText)"
+            case .dynamic:
+                primarySummary = "SOCKS5 :\(localText)"
+            }
+        } else {
+            primarySummary = ":— → —"
+        }
+        let portsSummary = rules.count > 1 ? "\(primarySummary) +\(rules.count - 1)" : primarySummary
+        return trimmedHost.isEmpty ? portsSummary : "\(portsSummary) · \(trimmedHost)"
     }
 }
 
@@ -234,5 +316,445 @@ private struct SidebarRowChrome<Icon: View, MenuContent: View>: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .contextMenu(menuItems: menu)
+    }
+}
+
+private struct SSHImportSheet: View {
+    @Environment(Localizer.self) private var localizer
+    @Environment(\.dismiss) private var dismiss
+
+    let initialTab: SSHImportSheetTab
+    let onImport: (TunnelConfig) -> Void
+
+    @State private var selectedTab: SSHImportSheetTab
+    @State private var commandText = ""
+    @State private var aliases: [String] = []
+    @State private var hasLoadedAliases = false
+    @State private var aliasSearch = ""
+    @State private var selectedAlias: String?
+    @State private var resolvedPreview: ResolvedSSHHostPreview?
+    @State private var isResolvingAlias = false
+    @State private var aliasResolveFailed = false
+    @State private var useAliasForImport = true
+    @State private var resolveTask: Task<Void, Never>?
+
+    init(initialTab: SSHImportSheetTab, onImport: @escaping (TunnelConfig) -> Void) {
+        self.initialTab = initialTab
+        self.onImport = onImport
+        self._selectedTab = State(initialValue: initialTab)
+    }
+
+    private var parsedCommandResult: Result<ParsedSSHImport, SSHImportError>? {
+        let trimmed = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return SSHConfigImporter.parseCommand(trimmed)
+    }
+
+    private var filteredAliases: [String] {
+        let query = aliasSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return aliases }
+        return aliases.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var canConfirmImport: Bool {
+        switch selectedTab {
+        case .pasteCommand:
+            if case .success = parsedCommandResult { return true }
+            return false
+        case .sshConfig:
+            return resolvedPreview != nil && !isResolvingAlias
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 10) {
+                HStack {
+                    Text(verbatim: localizer("tunnels.import.sheet.title"))
+                        .font(.system(size: 14.5, weight: .semibold))
+                    Spacer(minLength: 8)
+                }
+
+                Picker("", selection: $selectedTab) {
+                    Text(verbatim: localizer("tunnels.import.tab.paste")).tag(SSHImportSheetTab.pasteCommand)
+                    Text(verbatim: localizer("tunnels.import.tab.ssh_config")).tag(SSHImportSheetTab.sshConfig)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
+            Divider().opacity(0.6)
+
+            Group {
+                switch selectedTab {
+                case .pasteCommand:
+                    pasteCommandTab
+                case .sshConfig:
+                    sshConfigTab
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider().opacity(0.6)
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button { dismiss() } label: { Text(verbatim: localizer("banner.cancel")) }
+                    .keyboardShortcut(.cancelAction)
+                Button { confirmImport() } label: { Text(verbatim: localizer("tunnels.import.confirm")) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canConfirmImport)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 540, height: 430)
+        .onAppear {
+            if selectedTab == .sshConfig {
+                loadAliasesIfNeeded()
+            }
+        }
+        .onChange(of: selectedTab) { _, tab in
+            if tab == .sshConfig {
+                loadAliasesIfNeeded()
+            }
+        }
+        .onDisappear {
+            resolveTask?.cancel()
+            resolveTask = nil
+        }
+    }
+
+    private var pasteCommandTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(verbatim: localizer("tunnels.import.paste.label"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button {
+                    if let pasted = NSPasteboard.general.string(forType: .string) {
+                        commandText = pasted
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.on.clipboard").font(.system(size: 11, weight: .medium))
+                        Text(verbatim: localizer("tunnels.import.paste.from_clipboard"))
+                    }
+                }
+                .controlSize(.small)
+            }
+
+            TextField(
+                "",
+                text: $commandText,
+                prompt: Text(verbatim: localizer("tunnels.import.paste.placeholder")).foregroundStyle(.tertiary),
+                axis: .vertical
+            )
+            .font(.system(size: 12, design: .monospaced))
+            .textFieldStyle(.roundedBorder)
+            .lineLimit(3...5)
+
+            if let parsedCommandResult {
+                switch parsedCommandResult {
+                case let .success(parsed):
+                    parsedCommandPreview(parsed)
+                case let .failure(error):
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(nsColor: .systemRed))
+                        Text(verbatim: localizer.describe(error))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Color(nsColor: .systemRed))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .roundedCardSurface(
+                        cornerRadius: 8,
+                        fill: Color(nsColor: .systemRed).opacity(0.09),
+                        border: Color(nsColor: .systemRed).opacity(0.24)
+                    )
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+    }
+
+    private func parsedCommandPreview(_ parsed: ParsedSSHImport) -> some View {
+        let target = TunnelStatusFormatter.displayTarget(for: parsed.toTunnelConfig())
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(StatusPalette.connectedInk)
+                Text(verbatim: target)
+                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    .lineLimit(1)
+                if !parsed.sshKeyPath.isEmpty {
+                    Text(verbatim: "· \(parsed.sshKeyPath)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(parsed.rules) { rule in
+                        rulePreviewRow(rule)
+                    }
+                }
+            }
+            .frame(maxHeight: 132)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .roundedCardSurface(cornerRadius: 9)
+    }
+
+    private var sshConfigTab: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 8) {
+                TextField(
+                    "",
+                    text: $aliasSearch,
+                    prompt: Text(verbatim: localizer("tunnels.import.ssh_config.search_placeholder")).foregroundStyle(.tertiary)
+                )
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
+
+                if filteredAliases.isEmpty {
+                    Text(verbatim: localizer(aliases.isEmpty ? "tunnels.import.ssh_config.empty" : "tunnels.import.ssh_config.no_matches"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 2) {
+                            ForEach(filteredAliases, id: \.self) { alias in
+                                let isSelected = selectedAlias == alias
+                                Button { selectAlias(alias) } label: {
+                                    Text(verbatim: alias)
+                                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular, design: .monospaced))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
+                    }
+                }
+            }
+            .frame(width: 188)
+
+            Divider().opacity(0.6)
+
+            sshConfigPreviewPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var sshConfigPreviewPane: some View {
+        if isResolvingAlias {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(verbatim: localizer("tunnels.import.ssh_config.resolving"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let preview = resolvedPreview {
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        previewKeyValueRow(label: localizer("tunnels.field.host"), value: preview.resolvedHostName)
+                        if !preview.user.isEmpty {
+                            previewKeyValueRow(label: localizer("tunnels.field.user"), value: preview.user)
+                        }
+                        if let port = preview.port {
+                            previewKeyValueRow(label: localizer("tunnels.field.ssh_port"), value: String(port))
+                        }
+                        if let proxyJump = preview.proxyJump {
+                            previewKeyValueRow(label: "ProxyJump", value: proxyJump)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .roundedCardSurface(cornerRadius: 8)
+
+                    if preview.hasConfigForwardCollisionRisk {
+                        collisionWarningBanner(preview: preview)
+                    }
+
+                    if !preview.importedRules.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(verbatim: localizer("tunnels.import.preview.rules"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            ForEach(preview.importedRules) { rule in
+                                rulePreviewRow(rule)
+                            }
+                        }
+                    }
+
+                    if preview.canDetachToResolvedHost {
+                        Picker("", selection: $useAliasForImport) {
+                            Text(verbatim: localizer("tunnels.import.ssh_config.mode_alias", preview.alias)).tag(true)
+                            Text(verbatim: localizer("tunnels.import.ssh_config.mode_resolved", preview.resolvedHostName)).tag(false)
+                        }
+                        .pickerStyle(.radioGroup)
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+                }
+                .padding(14)
+            }
+        } else if aliasResolveFailed {
+            Text(verbatim: localizer("tunnels.import.ssh_config.resolve_failed"))
+                .font(.system(size: 12))
+                .foregroundStyle(Color(nsColor: .systemRed))
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            Text(verbatim: localizer("tunnels.import.ssh_config.select_prompt"))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func collisionWarningBanner(preview: ResolvedSSHHostPreview) -> some View {
+        let portList = preview.configForwardPorts.map(String.init).joined(separator: ", ")
+        let message = portList.isEmpty
+            ? localizer("tunnels.import.ssh_config.collision_warning_generic")
+            : localizer("tunnels.import.ssh_config.collision_warning_ports", portList)
+        return HStack(alignment: .top, spacing: 7) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(nsColor: .systemOrange))
+            Text(verbatim: message)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.primary.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .roundedCardSurface(
+            cornerRadius: 8,
+            fill: Color(nsColor: .systemOrange).opacity(0.11),
+            border: Color(nsColor: .systemOrange).opacity(0.28)
+        )
+    }
+
+    private func previewKeyValueRow(label: String, value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(verbatim: label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .frame(width: 72, alignment: .leading)
+            Text(verbatim: value)
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    private func rulePreviewRow(_ rule: ForwardRule) -> some View {
+        HStack(spacing: 6) {
+            switch rule.kind {
+            case let .local(localPort, _, remotePort):
+                Text(verbatim: "-L")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.primary.opacity(0.07)))
+                Text(verbatim: "127.0.0.1:\(localPort) → \(rule.bracketedRemoteBindAddress):\(remotePort)")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            case let .dynamic(localPort):
+                Text(verbatim: "-D")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.accentColor.opacity(0.14)))
+                Text(verbatim: "SOCKS5 127.0.0.1:\(localPort)")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .lineLimit(1)
+            case .remote:
+                EmptyView()
+            }
+        }
+    }
+
+    private func loadAliasesIfNeeded() {
+        guard !hasLoadedAliases else { return }
+        hasLoadedAliases = true
+        aliases = SSHConfigImporter.scanHostAliases()
+    }
+
+    private func selectAlias(_ alias: String) {
+        selectedAlias = alias
+        resolvedPreview = nil
+        aliasResolveFailed = false
+        isResolvingAlias = true
+        resolveTask?.cancel()
+        resolveTask = Task {
+            let preview = await SSHConfigImporter.resolveAlias(alias)
+            guard !Task.isCancelled else { return }
+            isResolvingAlias = false
+            if let preview {
+                resolvedPreview = preview
+                useAliasForImport = !(preview.hasConfigForwardCollisionRisk && preview.canDetachToResolvedHost)
+            } else {
+                aliasResolveFailed = true
+            }
+        }
+    }
+
+    private func confirmImport() {
+        switch selectedTab {
+        case .pasteCommand:
+            if case let .success(parsed) = parsedCommandResult {
+                onImport(parsed.toTunnelConfig())
+                dismiss()
+            }
+        case .sshConfig:
+            if let preview = resolvedPreview {
+                let effectiveUseAlias = preview.canDetachToResolvedHost ? useAliasForImport : true
+                onImport(preview.toTunnelConfig(useAlias: effectiveUseAlias))
+                dismiss()
+            }
+        }
     }
 }
