@@ -205,6 +205,9 @@
 "general.field.server_alive_interval" = "ServerAliveInterval";
 "general.field.server_alive_count_max" = "ServerAliveCountMax";
 "general.field.probe_connection_quality" = "Probe connection latency & packet loss";
+"general.field.notify_on_tunnel_events" = "Notify on Failure & Recovery";
+"general.notifications.denied" = "Notifications are disabled in System Settings → Notifications.";
+"general.notifications.open_settings" = "Open Notifications…";
 "general.section.config" = "Configuration";
 "general.action.reveal_config" = "Reveal in Finder";
 
@@ -306,3 +309,13 @@
 "quality.loss_short" = "%1$lld%% loss";
 "quality.icmp_blocked.help" = "Remote host did not reply to ICMP ping; SSH tunnel remains active.";
 "quality.sparkline.summary" = "Last %1$lld samples · %2$lld–%3$lld ms";
+
+"notification.failure.single.title" = "%1$@ failed";
+"notification.failure.batch.title" = "%1$lld tunnels failed";
+"notification.failure.batch.body" = "%1$@ — %2$@";
+"notification.recovery.single.title" = "%1$@ reconnected";
+"notification.recovery.single.body" = "Tunnel connection restored.";
+"notification.recovery.batch.title" = "%1$lld tunnels reconnected";
+"notification.recovery.batch.body" = "Restored: %1$@";
+"notification.list.separator" = ", ";
+"notification.list.overflow" = "%1$@ (+%2$lld more)";

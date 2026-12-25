@@ -5,6 +5,7 @@ struct GeneralPane: View {
     @Environment(Localizer.self) private var localizer
 
     let configStore: ConfigStore
+    var notificationManager: TunnelNotificationManager? = nil
 
     @State private var launchAtLoginStatus: LaunchAtLoginStatus = LaunchAtLoginManager.status
     @State private var launchAtLoginError: String?
@@ -32,9 +33,9 @@ struct GeneralPane: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { launchAtLoginStatus = LaunchAtLoginManager.status }
+        .onAppear(perform: refreshSystemStatuses)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            launchAtLoginStatus = LaunchAtLoginManager.status
+            refreshSystemStatuses()
         }
     }
 
@@ -151,6 +152,26 @@ struct GeneralPane: View {
                 Text(verbatim: localizer("general.field.probe_connection_quality"))
             }
             .disabled(isReadOnly)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: notifyOnTunnelEventsBinding) {
+                    Text(verbatim: localizer("general.field.notify_on_tunnel_events"))
+                }
+                .disabled(isReadOnly)
+
+                if global.notifyOnTunnelEvents, notificationManager?.authorizationState == .denied {
+                    HStack(spacing: 8) {
+                        Text(verbatim: localizer("general.notifications.denied"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(nsColor: .systemOrange))
+                        Spacer(minLength: 4)
+                        Button { TunnelNotificationManager.openSystemSettingsNotifications() } label: {
+                            Text(verbatim: localizer("general.notifications.open_settings"))
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
         } header: {
             Text(verbatim: localizer("general.section.keepalive"))
         }
@@ -208,11 +229,32 @@ struct GeneralPane: View {
         )
     }
 
+    private var notifyOnTunnelEventsBinding: Binding<Bool> {
+        Binding(
+            get: { global.notifyOnTunnelEvents },
+            set: { shouldEnable in
+                mutateGlobal { $0.notifyOnTunnelEvents = shouldEnable }
+                if shouldEnable {
+                    Task { await notificationManager?.requestAuthorizationIfNeeded() }
+                } else {
+                    notificationManager?.cancelPendingDeliveries()
+                }
+            }
+        )
+    }
+
     private func globalBinding<Value>(_ keyPath: WritableKeyPath<GlobalConfig, Value>) -> Binding<Value> {
         Binding(
             get: { global[keyPath: keyPath] },
             set: { newValue in mutateGlobal { $0[keyPath: keyPath] = newValue } }
         )
+    }
+
+    private func refreshSystemStatuses() {
+        launchAtLoginStatus = LaunchAtLoginManager.status
+        if global.notifyOnTunnelEvents {
+            Task { await notificationManager?.refreshAuthorizationState() }
+        }
     }
 
     private func mutateGlobal(_ update: (inout GlobalConfig) -> Void) {

@@ -31,7 +31,7 @@ struct SettingsWindowView: View {
             Group {
                 switch workspaceModel.selectedTab {
                 case .tunnels: TunnelsPane(workspaceModel: workspaceModel)
-                case .general: GeneralPane(configStore: configStore)
+                case .general: GeneralPane(configStore: configStore, notificationManager: store.notificationManager)
                 case .about: AboutPane(configStore: configStore, updateChecker: workspaceModel.updateChecker)
                 }
             }

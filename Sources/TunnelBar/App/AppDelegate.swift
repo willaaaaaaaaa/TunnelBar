@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var instanceLock: InstanceLock?
     private var configStore: ConfigStore?
     private var localizer: Localizer?
+    private var notificationManager: TunnelNotificationManager?
     private var tunnelStore: TunnelStore?
     private var workspaceModel: TunnelWorkspaceModel?
     private var popoverState: PopoverVisibilityState?
@@ -36,7 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let configStore = ConfigStore()
         let localizer = Localizer(language: configStore.config.global.appLanguage)
-        let tunnelStore = TunnelStore(configStore: configStore)
+        let notificationManager = TunnelNotificationManager(
+            localizer: localizer,
+            isEnabled: { [weak configStore] in configStore?.config.global.notifyOnTunnelEvents ?? false }
+        )
+        let tunnelStore = TunnelStore(configStore: configStore, notificationManager: notificationManager)
         let workspaceModel = TunnelWorkspaceModel(
             store: tunnelStore,
             configStore: configStore,
@@ -46,6 +51,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         let popoverState = PopoverVisibilityState()
         let settingsController = SettingsWindowController(workspaceModel: workspaceModel, localizer: localizer)
+        notificationManager.onOpenTunnel = { [weak tunnelStore, weak settingsController] tunnelID in
+            guard tunnelStore?.item(for: tunnelID) != nil else {
+                settingsController?.show(tab: .tunnels, selectedTunnelID: nil, stageNewTunnel: false)
+                return
+            }
+            tunnelStore?.setLogDrawerExpanded(true, for: tunnelID)
+            settingsController?.show(tab: .tunnels, selectedTunnelID: tunnelID, stageNewTunnel: false)
+        }
         let statusController = StatusItemController(
             store: tunnelStore,
             configStore: configStore,
@@ -65,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         self.configStore = configStore
         self.localizer = localizer
+        self.notificationManager = notificationManager
         self.tunnelStore = tunnelStore
         self.workspaceModel = workspaceModel
         self.popoverState = popoverState
@@ -111,6 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         controlSocketServer?.stop()
         controlSocketServer = nil
+        notificationManager?.stop()
+        notificationManager = nil
         globalHotKeyManager?.stop()
         globalHotKeyManager = nil
         workspaceModel?.flushValidIdleDraftsOnClose()

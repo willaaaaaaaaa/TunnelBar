@@ -205,6 +205,9 @@
 "general.field.server_alive_interval" = "保活探测间隔";
 "general.field.server_alive_count_max" = "最大无响应次数";
 "general.field.probe_connection_quality" = "探测连接时延与丢包率";
+"general.field.notify_on_tunnel_events" = "隧道故障与恢复时发送通知";
+"general.notifications.denied" = "请在“系统设置 → 通知”中允许 TunnelBar 发送通知。";
+"general.notifications.open_settings" = "打开通知设置…";
 "general.section.config" = "配置文件";
 "general.action.reveal_config" = "在访达中显示";
 
@@ -306,3 +309,13 @@
 "quality.loss_short" = "%1$lld%% 丢";
 "quality.icmp_blocked.help" = "远端主机未响应 ICMP Ping 探测，SSH 隧道仍处于连接状态。";
 "quality.sparkline.summary" = "近 %1$lld 次 · %2$lld–%3$lld ms";
+
+"notification.failure.single.title" = "%1$@ 连接失败";
+"notification.failure.batch.title" = "%1$lld 条隧道连接失败";
+"notification.failure.batch.body" = "%1$@：%2$@";
+"notification.recovery.single.title" = "%1$@ 已重新连接";
+"notification.recovery.single.body" = "隧道连接已恢复。";
+"notification.recovery.batch.title" = "%1$lld 条隧道已重新连接";
+"notification.recovery.batch.body" = "已恢复：%1$@";
+"notification.list.separator" = "、";
+"notification.list.overflow" = "%1$@（另有 %2$lld 条）";

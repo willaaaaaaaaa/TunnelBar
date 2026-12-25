@@ -65,6 +65,9 @@ struct TunnelEditView: View {
             .onChange(of: item?.state.isFailed ?? false) { _, isFailed in
                 if isFailed { isDiagnosticsExpanded = true }
             }
+            .onChange(of: item?.isLogDrawerExpanded ?? false) { _, expanded in
+                if expanded, !isDiagnosticsExpanded { isDiagnosticsExpanded = true }
+            }
             .onChange(of: focusedConnectionField) { oldValue, newValue in
                 if oldValue != nil, oldValue != newValue, !draft.isStagedNew {
                     workspaceModel.commitIdleDraftIfValid(for: tunnelID)

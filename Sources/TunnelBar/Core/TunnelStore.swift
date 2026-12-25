@@ -82,6 +82,7 @@ private enum BackoffWakeReason: Sendable {
 final class TunnelStore {
     let configStore: ConfigStore
     let credentialStore: CredentialStore
+    let notificationManager: TunnelNotificationManager?
     private(set) var items: [TunnelItem]
     private(set) var isNetworkReachable = true
     private(set) var isTerminating = false
@@ -117,11 +118,13 @@ final class TunnelStore {
         credentialStore: CredentialStore? = nil,
         driver: TunnelRuntimeDriver = .live,
         linkProbeDriver: LinkProbeDriver = .live,
-        enableSystemMonitors: Bool = true
+        enableSystemMonitors: Bool = true,
+        notificationManager: TunnelNotificationManager? = nil
     ) {
         self.configStore = configStore
         self.credentialStore = credentialStore
             ?? CredentialStore(fileURL: CredentialStore.defaultFileURL(forConfigURL: configStore.configURL))
+        self.notificationManager = notificationManager
         self.driver = driver
         self.items = configStore.config.tunnels.map(TunnelItem.init)
 
@@ -162,6 +165,7 @@ final class TunnelStore {
         let gen = cancelItemTasks(item)
         if resetRetryBudget { item.reconnectAttemptCount = 0 }
         item.setWarning(nil)
+        notificationManager?.clearRecoveryTracking(for: id)
         item.lifecycleTask = Task { [weak self] in
             await self?.runConnectFlow(id: id, generation: gen, initialDelay: initialDelay)
         }
@@ -172,13 +176,13 @@ final class TunnelStore {
         let gen = cancelItemTasks(item)
         item.setWarning(nil)
         guard item.activeProcess != nil else {
-            item.setState(.disconnected)
+            transition(item, to: .disconnected)
             return
         }
         item.lifecycleTask = Task { [weak self] in
             guard let self else { return }
             await self.drainActiveProcess(for: item)
-            if item.generation == gen { item.setState(.disconnected) }
+            if item.generation == gen { self.transition(item, to: .disconnected) }
         }
     }
 
@@ -218,6 +222,7 @@ final class TunnelStore {
     @discardableResult
     func deleteTunnel(id: UUID) -> Error? {
         guard !configStore.isReadOnly else { return nil }
+        notificationManager?.clearState(for: id)
         if let item = item(for: id) {
             _ = cancelItemTasks(item, clearLogFlush: true)
             if let proc = item.activeProcess {
@@ -252,7 +257,7 @@ final class TunnelStore {
         if wasActive {
             connect(id: updated.id, resetRetryBudget: true)
         } else if case .failed(.invalidConfiguration) = item.state {
-            item.setState(.disconnected)
+            transition(item, to: .disconnected)
         }
     }
 
@@ -260,7 +265,10 @@ final class TunnelStore {
         let currentByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
         let updatedConfigs = configStore.config.tunnels
         let updatedIDs = Set(updatedConfigs.map(\.id))
-        for item in items where !updatedIDs.contains(item.id) { disconnect(id: item.id) }
+        for item in items where !updatedIDs.contains(item.id) {
+            disconnect(id: item.id)
+            notificationManager?.clearState(for: item.id)
+        }
         items = updatedConfigs.map { config in
             if let existing = currentByID[config.id] {
                 existing.config = config
@@ -330,6 +338,7 @@ final class TunnelStore {
         startupTask?.cancel()
         healthCheckTask?.cancel()
         healthCheckTask = nil
+        notificationManager?.stop()
         _linkQualityMonitor?.stop()
         networkWakeMonitor?.stop()
 
@@ -344,7 +353,7 @@ final class TunnelStore {
                 handles.append(proc)
                 item.activeProcess = nil
             }
-            item.setState(.disconnected)
+            transition(item, to: .disconnected)
         }
         guard !handles.isEmpty else { return }
 
@@ -423,7 +432,7 @@ final class TunnelStore {
         guard isStillCurrent(item, generation: generation) else { return }
 
         if initialDelay > .zero {
-            item.setState(.connecting(pid: nil, startedAt: driver.now()))
+            transition(item, to: .connecting(pid: nil, startedAt: driver.now()))
             do { try await driver.sleep(initialDelay) } catch { return }
             guard isStillCurrent(item, generation: generation) else { return }
         }
@@ -438,12 +447,12 @@ final class TunnelStore {
                 fileExists: driver.validateFileExists,
                 hasStoredPassword: { [credentialStore] in credentialStore.hasPassword(for: $0) }
             ) {
-                item.setState(.failed(.invalidConfiguration(reason)))
+                transition(item, to: .failed(.invalidConfiguration(reason)))
                 return
             }
 
             if !isNetworkReachable, (tunnel.autoReconnect ?? global.autoReconnect) {
-                item.setState(.reconnecting(
+                transition(item, to: .reconnecting(
                     attempt: item.reconnectAttemptCount, maxAttempts: global.reconnectMaxAttempts,
                     nextRetryAt: nil, waitingForNetwork: true, lastFailure: nil
                 ))
@@ -452,13 +461,13 @@ final class TunnelStore {
             }
 
             let startedAt = driver.now()
-            item.setState(.connecting(pid: nil, startedAt: startedAt))
+            transition(item, to: .connecting(pid: nil, startedAt: startedAt))
 
             let localPorts = tunnel.locallyBoundPorts
             let preflight = await driver.preflightPorts(localPorts, currentLivePIDs())
             guard isStillCurrent(item, generation: generation) else { return }
             if case let .inUseByForeign(pid, processName) = preflight.result {
-                item.setState(.failed(.localPortInUse(port: preflight.port, pid: pid, processName: processName)))
+                transition(item, to: .failed(.localPortInUse(port: preflight.port, pid: pid, processName: processName)))
                 return
             }
 
@@ -479,7 +488,7 @@ final class TunnelStore {
             }
 
             item.activeProcess = handle
-            item.setState(.connecting(pid: handle.pid, startedAt: startedAt))
+            transition(item, to: .connecting(pid: handle.pid, startedAt: startedAt))
 
             let outcome = await awaitReadiness(item: item, handle: handle, generation: generation, localPorts: localPorts)
             guard isStillCurrent(item, generation: generation) else { return }
@@ -502,7 +511,7 @@ final class TunnelStore {
             case .ready:
                 let connectedAt = driver.now()
                 item.setLastConnectedAt(connectedAt)
-                item.setState(.connected(pid: handle.pid, connectedAt: connectedAt))
+                transition(item, to: .connected(pid: handle.pid, connectedAt: connectedAt))
                 scheduleAdvisoryShadowCheck(item: item, generation: generation, pid: handle.pid, ports: localPorts)
 
                 let exitCode = await handle.waitForExit()
@@ -578,7 +587,7 @@ final class TunnelStore {
 
         let global = configStore.config.global
         guard failure.isRetryable, (item.config.autoReconnect ?? global.autoReconnect) else {
-            item.setState(.failed(failure))
+            transition(item, to: .failed(failure))
             return false
         }
 
@@ -586,7 +595,7 @@ final class TunnelStore {
         let maxAttempts = global.reconnectMaxAttempts
         if item.reconnectAttemptCount > maxAttempts {
             let tail = StderrClassifier.conciseTail(from: stderrSlice)
-            item.setState(.failed(.reconnectExhausted(attempts: maxAttempts, lastDetail: tail.isEmpty ? nil : tail)))
+            transition(item, to: .failed(.reconnectExhausted(attempts: maxAttempts, lastDetail: tail.isEmpty ? nil : tail)))
             return false
         }
 
@@ -599,14 +608,14 @@ final class TunnelStore {
 
         while isStillCurrent(item, generation: generation) {
             if !isNetworkReachable {
-                item.setState(.reconnecting(
+                transition(item, to: .reconnecting(
                     attempt: attempt, maxAttempts: maxAttempts,
                     nextRetryAt: nil, waitingForNetwork: true, lastFailure: failure
                 ))
                 return await waitForNetworkOnline() && isStillCurrent(item, generation: generation)
             }
 
-            item.setState(.reconnecting(
+            transition(item, to: .reconnecting(
                 attempt: attempt, maxAttempts: maxAttempts,
                 nextRetryAt: driver.now().addingTimeInterval(delaySeconds), waitingForNetwork: false, lastFailure: failure
             ))
@@ -620,12 +629,19 @@ final class TunnelStore {
         return false
     }
 
+    func transition(_ item: TunnelItem, to newState: TunnelRuntimeState) {
+        let previousState = item.state
+        item.setState(newState)
+        guard !isTerminating else { return }
+        notificationManager?.handleStateTransition(tunnel: item.config, from: previousState, to: newState)
+    }
+
     private func drainActiveProcess(for item: TunnelItem) async {
         if let existing = item.activeProcess { await drainSpecificProcess(existing, for: item) }
     }
 
     private func drainSpecificProcess(_ proc: any SSHProcessHandle, for item: TunnelItem) async {
-        item.setState(.disconnecting(pid: proc.pid))
+        transition(item, to: .disconnecting(pid: proc.pid))
         _ = await proc.terminateAndDrain(timeout: driver.disconnectDrainTimeout)
         clearActiveProcess(proc, from: item)
     }
