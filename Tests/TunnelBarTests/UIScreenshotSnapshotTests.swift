@@ -141,9 +141,10 @@ private struct HeroOpticalBridge: View {
     }
 }
 
-private struct TunnelBarHeroPosterView: View {
+private struct TunnelBarHeroPosterView<PopoverContent: View>: View {
     let language: AppLanguage
     let appIcon: NSImage?
+    @ViewBuilder let popoverContent: () -> PopoverContent
 
     private let mintAccent = Color(red: 0.20, green: 0.93, blue: 0.80)
     private let primaryInk = Color(red: 0.97, green: 0.985, blue: 1.0)
@@ -158,19 +159,28 @@ private struct TunnelBarHeroPosterView: View {
             backgroundCanvas
             HeroPortalArchWatermark()
 
-            VStack(alignment: .leading, spacing: 0) {
-                headerRow
-                Spacer(minLength: 24)
-                headlineBlock
-                Spacer(minLength: 26)
-                conduitShowcaseBar
-                pillsRow
-                    .padding(.top, 12)
+            HStack(alignment: .top, spacing: 16) {
+                leftEditorialColumn
+                rightLayeredStage
             }
-            .padding(.horizontal, 44)
-            .padding(.vertical, 36)
+            .padding(.leading, 44)
+            .padding(.trailing, 20)
+
+            VStack {
+                Spacer()
+                LinearGradient(
+                    colors: [
+                        Color.clear,
+                        Color(red: 0.016, green: 0.028, blue: 0.058).opacity(0.88),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 34)
+            }
+            .allowsHitTesting(false)
         }
-        .frame(width: 888, height: 456)
+        .frame(width: 888, height: 468)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -178,7 +188,7 @@ private struct TunnelBarHeroPosterView: View {
                     LinearGradient(
                         colors: [
                             Color.white.opacity(0.18),
-                            mintAccent.opacity(0.20),
+                            mintAccent.opacity(0.22),
                             Color.white.opacity(0.08),
                         ],
                         startPoint: .topLeading,
@@ -193,9 +203,9 @@ private struct TunnelBarHeroPosterView: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    Color(red: 0.026, green: 0.043, blue: 0.082),
-                    Color(red: 0.038, green: 0.072, blue: 0.138),
-                    Color(red: 0.020, green: 0.033, blue: 0.066),
+                    Color(red: 0.022, green: 0.038, blue: 0.074),
+                    Color(red: 0.040, green: 0.074, blue: 0.144),
+                    Color(red: 0.016, green: 0.028, blue: 0.058),
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -203,226 +213,230 @@ private struct TunnelBarHeroPosterView: View {
 
             RadialGradient(
                 colors: [
-                    Color(red: 0.14, green: 0.88, blue: 0.78).opacity(0.20),
-                    Color(red: 0.08, green: 0.56, blue: 0.84).opacity(0.09),
+                    mintAccent.opacity(0.22),
+                    Color(red: 0.12, green: 0.48, blue: 0.90).opacity(0.14),
                     Color.clear,
                 ],
-                center: UnitPoint(x: 0.78, y: 0.44),
-                startRadius: 16,
-                endRadius: 420
+                center: UnitPoint(x: 0.68, y: 0.44),
+                startRadius: 12,
+                endRadius: 390
             )
 
             RadialGradient(
                 colors: [
-                    Color(red: 0.18, green: 0.45, blue: 0.92).opacity(0.16),
+                    Color(red: 0.18, green: 0.45, blue: 0.92).opacity(0.14),
                     Color.clear,
                 ],
-                center: UnitPoint(x: 0.18, y: 0.08),
+                center: UnitPoint(x: 0.16, y: 0.08),
                 startRadius: 8,
-                endRadius: 340
+                endRadius: 320
             )
         }
     }
 
-    private var headerRow: some View {
-        HStack(spacing: 10) {
-            if let appIcon {
-                Image(nsImage: appIcon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 34, height: 34)
-                    .shadow(color: Color.black.opacity(0.36), radius: 6, y: 3)
-            }
+    private var leftEditorialColumn: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                if let appIcon {
+                    Image(nsImage: appIcon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 34, height: 34)
+                        .shadow(color: Color.black.opacity(0.36), radius: 6, y: 3)
+                }
 
-            Text(verbatim: "TunnelBar")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(primaryInk)
-
-            Spacer(minLength: 0)
-
-            Text(verbatim: isChinese ? "macOS 14+  ·  Swift 6  ·  原生 OpenSSH" : "macOS 14+  ·  Swift 6  ·  /usr/bin/ssh")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(red: 0.70, green: 0.80, blue: 0.91))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(Color.white.opacity(0.06))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .inset(by: 0.5)
-                        .stroke(Color.white.opacity(0.13), lineWidth: 0.75)
-                )
-        }
-    }
-
-    private var headlineBlock: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: isChinese ? 6 : 2) {
-                Text(verbatim: isChinese ? "每一条 SSH 隧道，" : "Every SSH tunnel,")
-                    .font(.system(size: isChinese ? 38 : 42, weight: .bold))
-                    .tracking(isChinese ? -0.3 : -0.9)
+                Text(verbatim: "TunnelBar")
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(primaryInk)
 
-                Text(verbatim: isChinese ? "在菜单栏里清晰可见、断线自愈。" : "self-healing in your menu bar.")
-                    .font(.system(size: isChinese ? 38 : 42, weight: .bold))
-                    .tracking(isChinese ? -0.3 : -0.9)
-                    .foregroundStyle(mintAccent)
+                Text(verbatim: "macOS 14+ · Swift 6")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color(red: 0.68, green: 0.79, blue: 0.90))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.white.opacity(0.06))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .inset(by: 0.5)
+                            .stroke(Color.white.opacity(0.12), lineWidth: 0.75)
+                    )
             }
 
-            HStack(spacing: 0) {
-                Text(verbatim: isChinese ? "本地 -L 与 -D SOCKS5" : "OpenSSH -L & -D SOCKS5")
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.91, green: 0.95, blue: 1.0))
-                Text(
-                    verbatim: isChinese
-                        ? "  ·  实时时延遥测  ·  端口冲突一键改绑  ·  内置 CLI 与 Agent Skill"
-                        : "  ·  live RTT telemetry  ·  1-click port conflict fix  ·  CLI & Agent Skill"
-                )
-                .font(.system(size: 14.5, weight: .regular))
-                .foregroundStyle(secondaryInk)
+            Spacer(minLength: 24)
+
+            VStack(alignment: .leading, spacing: isChinese ? 8 : 3) {
+                if isChinese {
+                    Text(verbatim: "菜单栏管理 SSH 隧道，")
+                        .font(.system(size: 31, weight: .bold))
+                        .tracking(-0.3)
+                        .foregroundStyle(primaryInk)
+                    Text(verbatim: "状态清晰，断线自愈。")
+                        .font(.system(size: 31, weight: .bold))
+                        .tracking(-0.3)
+                        .foregroundStyle(mintAccent)
+                } else {
+                    Text(verbatim: "SSH tunnels")
+                        .font(.system(size: 35, weight: .bold))
+                        .tracking(-0.8)
+                        .foregroundStyle(primaryInk)
+                    Text(verbatim: "in your menu bar.")
+                        .font(.system(size: 35, weight: .bold))
+                        .tracking(-0.8)
+                        .foregroundStyle(primaryInk)
+                    Text(verbatim: "Clear & self-healing.")
+                        .font(.system(size: 35, weight: .bold))
+                        .tracking(-0.8)
+                        .foregroundStyle(mintAccent)
+                }
             }
+
+            VStack(alignment: .leading, spacing: 12) {
+                bulletLine(isChinese ? "支持 -L 端口转发与 -D SOCKS5 代理" : "Local -L port forwards & -D SOCKS5")
+                bulletLine(isChinese ? "休眠唤醒、切换网络后自动重连" : "Auto-reconnect on sleep & Wi-Fi changes")
+                bulletLine(isChinese ? "端口冲突显示占用进程，一键换端口" : "Finds port-conflict PID, 1-click switch")
+                bulletLine(isChinese ? "自带 CLI 命令行与 AI Agent Skill" : "Built-in CLI & coding Agent Skill")
+            }
+            .padding(.top, 24)
+
+            Spacer(minLength: 16)
+        }
+        .padding(.vertical, 36)
+        .frame(width: 340, alignment: .leading)
+    }
+
+    private var rightLayeredStage: some View {
+        ZStack(alignment: .topLeading) {
+            miniTelemetryBackCard
+                .frame(width: 404)
+                .offset(x: -6, y: 26)
+
+            popoverContent()
+                .background(Color(nsColor: .windowBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.9)
+                )
+                .shadow(color: Color.black.opacity(0.62), radius: 26, x: -6, y: 12)
+                .scaleEffect(0.73, anchor: .topLeading)
+                .offset(x: 160, y: 114)
+        }
+        .frame(width: 468, height: 468, alignment: .topLeading)
+    }
+
+    private func bulletLine(_ text: String) -> some View {
+        HStack(spacing: 9) {
+            Circle()
+                .fill(mintAccent)
+                .frame(width: 6, height: 6)
+                .shadow(color: mintAccent.opacity(0.7), radius: 3)
+            Text(verbatim: text)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(Color(red: 0.86, green: 0.92, blue: 0.99))
+                .lineLimit(1)
         }
     }
 
-    private var conduitShowcaseBar: some View {
-        HStack(spacing: 10) {
-            conduitNodePill(
-                symbol: "laptopcomputer",
-                symbolColor: mintAccent,
-                label: "127.0.0.1:8000 · :8888"
-            )
-
-            HeroOpticalBridge()
-
-            conduitNodePill(
-                symbol: "globe",
-                symbolColor: Color(red: 0.48, green: 0.82, blue: 0.99),
-                label: "ml@h100.lab.example:2222"
-            )
-
-            HeroOpticalBridge()
-
-            HStack(spacing: 7) {
+    private var miniTelemetryBackCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
                 Circle()
                     .fill(mintAccent)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: mintAccent.opacity(0.75), radius: 4)
-
-                Text(verbatim: "vLLM & Jupyter")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(primaryInk)
-
-                Text(verbatim: "·")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(secondaryInk.opacity(0.7))
-
-                Text(verbatim: "18 ms")
-                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .frame(width: 8, height: 8)
+                    .shadow(color: mintAccent.opacity(0.8), radius: 4)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: "vLLM & Jupyter")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(primaryInk)
+                    Text(verbatim: isChinese ? "已连接 · PID 48210 · 已运行 2 小时 14 分" : "Connected · PID 48210 · Up 2h 14m")
+                        .font(.system(size: 10.5, weight: .regular))
+                        .foregroundStyle(secondaryInk)
+                }
+                Spacer(minLength: 0)
+                Text(verbatim: "AI Lab")
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(mintAccent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(mintAccent.opacity(0.14)))
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(mintAccent.opacity(0.11))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(mintAccent.opacity(0.30), lineWidth: 0.75)
-            )
-            .fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 58)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color(red: 0.052, green: 0.092, blue: 0.168).opacity(0.88))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(mintAccent.opacity(0.24), lineWidth: 0.9)
-        )
-    }
 
-    private func conduitNodePill(symbol: String, symbolColor: Color, label: String) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(symbolColor)
-            Text(verbatim: label)
-                .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(Color(red: 0.92, green: 0.96, blue: 1.0))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.white.opacity(0.055))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
-        )
-        .fixedSize(horizontal: true, vertical: false)
-    }
+            HStack(spacing: 6) {
+                Text(verbatim: ":8000 · :8888")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(primaryInk)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.07)))
+                    .fixedSize(horizontal: true, vertical: false)
 
-    private var pillsRow: some View {
-        let items: [(symbol: String, tint: Color, title: String)] = [
-            (
-                "point.3.connected.trianglepath.dotted",
-                Color(red: 0.10, green: 0.74, blue: 0.65),
-                isChinese ? "单会话多规则 -L / -D" : "Multi-Rule -L & -D"
-            ),
-            (
-                "bolt.horizontal.fill",
-                Color(red: 0.05, green: 0.58, blue: 0.88),
-                isChinese ? "休眠与切网自动自愈" : "Sleep & Wi-Fi Heal"
-            ),
-            (
-                "arrow.triangle.swap",
-                Color(red: 0.88, green: 0.54, blue: 0.12),
-                isChinese ? "端口冲突一键改绑" : "1-Click Port Fix"
-            ),
-            (
-                "terminal.fill",
-                Color(red: 0.30, green: 0.46, blue: 0.94),
-                isChinese ? "CLI 与 Agent Skill" : "CLI & Agent Skill"
-            ),
-        ]
+                HeroOpticalBridge()
 
-        return HStack(spacing: 12) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(item.tint)
-                            .frame(width: 26, height: 26)
-                        Image(systemName: item.symbol)
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(Color.white)
-                    }
+                Text(verbatim: "ml@h100.lab.example:2222")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color(red: 0.82, green: 0.90, blue: 0.99))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.07)))
+                    .fixedSize(horizontal: true, vertical: false)
+            }
 
-                    Text(verbatim: item.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(red: 0.90, green: 0.95, blue: 1.0))
-                        .lineLimit(1)
-
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 24) {
+                    metricCell(
+                        title: isChinese ? "连接质量" : "Quality",
+                        value: isChinese ? "优" : "Excellent",
+                        color: mintAccent
+                    )
+                    metricCell(
+                        title: isChinese ? "往返延迟" : "Latency",
+                        value: "18 ms",
+                        color: primaryInk
+                    )
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 11)
-                .frame(maxWidth: .infinity)
-                .frame(height: 46)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(Color(red: 0.046, green: 0.078, blue: 0.142).opacity(0.92))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
-                )
+
+                Canvas { ctx, size in
+                    let samples: [CGFloat] = [0.42, 0.36, 0.45, 0.38, 0.31, 0.35, 0.44, 0.39, 0.33, 0.37, 0.41, 0.34, 0.30, 0.36, 0.38, 0.34]
+                    let stepX = (size.width - 10) / CGFloat(samples.count - 1)
+                    var line = Path()
+                    for (idx, val) in samples.enumerated() {
+                        let pt = CGPoint(x: 4 + CGFloat(idx) * stepX, y: size.height * (1.0 - val))
+                        if idx == 0 { line.move(to: pt) } else { line.addLine(to: pt) }
+                    }
+                    ctx.stroke(line, with: .color(mintAccent), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                    let lastPt = CGPoint(x: 4 + CGFloat(samples.count - 1) * stepX, y: size.height * (1.0 - samples.last!))
+                    ctx.fill(Path(ellipseIn: CGRect(x: lastPt.x - 4.5, y: lastPt.y - 4.5, width: 9, height: 9)), with: .color(mintAccent.opacity(0.28)))
+                    ctx.fill(Path(ellipseIn: CGRect(x: lastPt.x - 2.2, y: lastPt.y - 2.2, width: 4.4, height: 4.4)), with: .color(.white))
+                }
+                .frame(height: 26)
             }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.black.opacity(0.26)))
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(Color(red: 0.068, green: 0.112, blue: 0.198).opacity(0.95))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(mintAccent.opacity(0.26), lineWidth: 0.9)
+        )
+        .shadow(color: Color.black.opacity(0.42), radius: 18, y: 8)
+    }
+
+    private func metricCell(title: String, value: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(secondaryInk)
+            Text(verbatim: value)
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
         }
     }
 }
@@ -757,20 +771,36 @@ final class UIScreenshotSnapshotTests: XCTestCase {
             (AppLanguage.english, "", "Mon 9:41 AM"),
             (AppLanguage.simplifiedChinese, "-zh", "周一 09:41"),
         ] {
-            let heroPoster = TunnelBarHeroPosterView(language: language, appIcon: heroAppIcon)
-                .environment(\.colorScheme, .dark)
-
-            try renderViewToPNG(
-                heroPoster,
-                fixedSize: NSSize(width: 888, height: 456),
-                appearanceName: .darkAqua,
-                destination: outputDir.appendingPathComponent("hero\(suffix).png")
-            )
             let localizer = Localizer(
                 language: language,
                 locator: ResourceLocator(),
                 userDefaults: nil,
                 syncDefaultsOnInit: false
+            )
+
+            let heroPoster = LocalizedRootView(localizer: localizer) {
+                TunnelBarHeroPosterView(language: language, appIcon: heroAppIcon) {
+                    MenuBarPopoverView(
+                        store: store,
+                        configStore: configStore,
+                        workspaceModel: workspace,
+                        popoverState: popoverState,
+                        onOpenSettings: {},
+                        onAddTunnel: {},
+                        onEditTunnel: { _ in },
+                        onQuit: {}
+                    )
+                }
+            }
+            .environment(\.controlActiveState, .key)
+            .environment(\.colorScheme, .dark)
+            .tint(.accentColor)
+
+            try renderViewToPNG(
+                heroPoster,
+                fixedSize: NSSize(width: 888, height: 468),
+                appearanceName: .darkAqua,
+                destination: outputDir.appendingPathComponent("hero\(suffix).png")
             )
 
             let popoverCard = LocalizedRootView(localizer: localizer) {

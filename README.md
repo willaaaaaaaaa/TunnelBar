@@ -1,6 +1,6 @@
 # TunnelBar
 
-> Native macOS 14+ menu bar control plane for OpenSSH `-L` port forwards and `-D` SOCKS5 proxies, built in Swift 6 with zero external dependencies, self-healing reconnects, and a bundled CLI and Agent Skill.
+> Native macOS 14+ menu bar manager for OpenSSH `-L` port forwards and `-D` SOCKS5 proxies, built in Swift 6 with zero external dependencies, self-healing reconnects, and a bundled CLI and Agent Skill.
 
 **English** · [简体中文](README.zh-CN.md) · [Quickstart](#quickstart) · [Why TunnelBar](#why-tunnelbar) · [Highlights](#highlights) · [Coding agents and CLI](#coding-agents-and-cli) · [Install](#install) · [Security](#security-and-privacy) · [Releases](https://github.com/willaaaaaaaaa/TunnelBar/releases) · [Changelog](CHANGELOG.md)
 
@@ -13,7 +13,7 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-2563eb?style=flat-square)](LICENSE)
 
 <p align="center">
-  <img src="assets/screenshots/hero.png" alt="TunnelBar hero banner showing OpenSSH -L and -D optical conduit to ml@h100.lab.example:2222 at 18 ms and four capability badges" width="888" />
+  <img src="assets/screenshots/hero.png" alt="TunnelBar hero banner showing live latency card for vLLM &amp; Jupyter layered behind the Dark Mode menu bar popover with AI Lab, Homelab, and Use :8124 port-conflict recovery" width="888" />
 </p>
 
 **Scope and non-goals.** TunnelBar manages local `-L` port forwards and local `-D` SOCKS5 proxies on macOS 14.0+ (`LSUIElement`, no idle Dock icon) via `/usr/bin/ssh`, using key and `ssh-agent` authentication or isolated `0o600` `SSH_ASKPASS` password authentication. Remote `-R` forwarding, macOS system proxy edits, interactive MFA or OTP terminal prompts, embedded third-party SSH libraries, and Linux or Windows builds are out of scope.
@@ -53,13 +53,13 @@ Release binaries are currently ad hoc signed. See [GitHub Releases ZIP](#downloa
 - **Glanceable menu bar popover (`LSUIElement`, no Dock icon).** Toggle single tunnels or collapsible groups in one click, copy local endpoints from port pills, and render automatically in Light or Dark Mode to match your macOS appearance.
 - **Full keyboard control and global hotkey.** Navigate by keyboard (`↑`/`↓`, `Space`, `Return`/`⌘C`, `⌘O`, `⌘E`, `⌘N`, `⌘F`, `Esc`), or bind an optional permission-free Carbon global shortcut in **Settings -> General**.
 
-### Optical conduit, live link telemetry, and multi-rule sessions
+### Topology view, live latency, and multi-rule sessions
 
 <p align="center">
   <img src="assets/screenshots/settings.png" alt="TunnelBar Settings Tunnels workspace showing vLLM &amp; Jupyter in AI Lab with the Optical Mint-Cyan conduit to ml@h100.lab.example:2222, 18 ms live RTT sparkline, and multi-rule :8000 and :8888 local forwards" width="840" />
 </p>
 
-- **Unified conduit and telemetry deck.** Displays `Local -> SSH -> Target` hops with clickable copy endpoints, handshake pulses, and hop-specific fault targeting. The recessed telemetry band tracks 16-sample RTT, jitter, and rolling 30-packet loss when enabled globally or per tunnel.
+- **Unified topology and latency card.** Displays `Local -> SSH -> Target` hops with clickable copy endpoints, handshake pulses, and hop-specific fault targeting. The latency band tracks 16-sample RTT, jitter, and rolling 30-packet loss when enabled globally or per tunnel.
 - **Multi-rule `-L` and `-D` in one session.** Packs multiple local port forwards and dynamic SOCKS5 proxies into a single `/usr/bin/ssh` process. Darwin `proc_pidfdinfo` confirms every listening socket in one pass without sending synthetic TCP probe connections.
 - **Zero-nag import.** Paste a full `ssh -L` or `ssh -D` command or import hosts from `~/.ssh/config` (`Include` globs supported). TunnelBar runs lazy `ssh -G` forward-collision previews upfront and never reads your clipboard passively.
 - **Tactile workspace and persistent drag-and-drop.** Data-driven collapsible groups stay flat when ungrouped, and drag-and-drop reorders tunnels and groups in the sidebar without interrupting live SSH sessions.
