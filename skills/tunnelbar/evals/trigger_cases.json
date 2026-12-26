@@ -2,16 +2,19 @@
   "role": "trigger-eval",
   "skill": "tunnelbar",
   "positive": [
-    "Check which TunnelBar SSH tunnels are configured and bring up vLLM & Jupyter before running the API smoke test.",
-    "Connect the AI Lab tunnel group in TunnelBar and wait until the local ports are listening.",
-    "Check why my TunnelBar ClickHouse Edge tunnel failed to bind its local port using the tunnelbar CLI.",
-    "Disconnect the temporary TunnelBar SOCKS5 proxy now that the fetch finished.",
-    "Check whether my local SSH port forward for the remote database is already up on macOS and start it before running psql.",
-    "Bring up my local SSH SOCKS5 tunnel and wait until 127.0.0.1:1080 is listening before running curl against internal staging."
+    "List all configured TunnelBar SSH tunnels and check which local ports are currently connected.",
+    "Connect the AI Lab tunnel group in TunnelBar and wait until every local port is listening.",
+    "Diagnose why my TunnelBar ClickHouse Edge tunnel failed to bind its local port and inspect its stderr diagnostics and link quality.",
+    "Disconnect the temporary TunnelBar SOCKS5 proxy now that the staging fetch finished.",
+    "TunnelBar is not running yet; launch it silently in the background and connect my staging Postgres forward before running psql.",
+    "Add a new key-auth TunnelBar tunnel from `ssh -L 9000:127.0.0.1:9000 -D 1081 bastion.staging.example` after previewing with dry-run.",
+    "Update my TunnelBar Forgejo Git tunnel to move it into the Homelab group and change its local port to 3081.",
+    "Preview and delete the obsolete QA Sandbox tunnel from TunnelBar."
   ],
   "negative": [
     "Edit ~/.ssh/config to add a new ProxyJump bastion host and test raw ssh login.",
-    "Add a new tunnel rule to ~/.tunnelbar/config.json with a hardcoded password.",
+    "Pass my SSH login password to the tunnelbar CLI or hand-edit ~/.tunnelbar/config.json to store it.",
+    "Create an ssh -R reverse remote port forward to expose my local dev server to a public host.",
     "Configure macOS System Settings global HTTP and SOCKS proxy for Wi-Fi.",
     "Generate a new Ed25519 SSH key pair and add it to GitHub.",
     "Change TunnelBar's global popover shortcut or drag to reorder groups in TunnelBar Settings."

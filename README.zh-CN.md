@@ -93,7 +93,7 @@ swift test
 - **零凭据泄露的密钥 / 密码双认证模式。** 单条隧道可自由选择 **密钥认证**（复用 `ssh-agent`、`~/.ssh/config` 或指定私钥路径，强制 `BatchMode=yes`）与 **密码认证**（强制 `NumberOfPasswordPrompts=1` 并通过应用自身早期 `SSH_ASKPASS` 模式读取 `0o600` `credentials.json`，密码错误仅失败一次，绝不循环重试触发服务端 `fail2ban` 封禁）。
 - **套接字级就绪探针与明暗自适应 `stderr` 诊断抽屉。** 借助 Darwin `proc_pidfdinfo` 单次遍历核验子进程全部本地监听套接字就绪状态，不向远端业务服务发送任何虚假 TCP 探测包；实时捕获远端目标端口拒连（`open failed`）与本地端口遮蔽告警，并在明暗同色调内凹抽屉内提供一键拷贝的加固 `/usr/bin/ssh` 命令预览与带故障行高亮的 64 KiB 循环 `stderr` 日志。
 - **原生三栏设置窗口、持久化拖拽排序、双语切换与更新检查。** 采用原生 `.preference` 工具栏（**隧道**、**通用**、**关于**），支持在侧边栏直接拖拽调整隧道顺序（组内排序、跨组移动、拖入分组标题或平铺排序）与分组显示顺序且不断开活动 SSH 会话（持久化落盘并即时同步到菜单栏弹窗），支持 English、`简体中文` 与跟随 macOS 免重启即时切换，集成登录时启动（`SMAppService`）、可选的聚合式 macOS 隧道故障与恢复通知（**设置 → 通用**，默认关闭，3 秒窗口聚合突发掉线与唤醒恢复，点击通知横幅直达对应隧道的诊断日志）以及可选的 GitHub Releases 版本检查与 Homebrew 升级命令一键拷贝。
-- **安全的本地 CLI 控制与内置 Agent Skill。** 通过属主独占的 `0o600` Unix 域套接字（`~/.tunnelbar/control.sock`，使用 Darwin `LOCAL_PEERCRED` 校验对端 UID）为脚本与编程 Agent 提供无 Dock 图标闪动的命令行控制（`tunnelbar list --json`、`status`、`connect <名称|--group 组名|--all> --wait --json`、`disconnect`），并附带可直接加载的 [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)。
+- **安全的本地 CLI 控制与内置 Agent Skill。** 通过属主独占的 `0o600` Unix 域套接字（`~/.tunnelbar/control.sock`，使用 Darwin `LOCAL_PEERCRED` 校验对端 UID）为脚本与编程 Agent 提供无 Dock 图标闪动的命令行控制——支持静默拉起应用（`tunnelbar launch --wait --json`）、查询状态与诊断（`list`、`status --diagnostics`）、启停隧道或分组（`connect --wait`、`disconnect`）以及带 `--dry-run` 预览的密钥认证配置管理（`add`、`update`、`delete`），并附带可直接加载的 [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)。
 
 <p align="left">
   <img src="assets/screenshots/settings-zh.png" alt="TunnelBar 设置窗口隧道页，展示 AI Lab 与 Homelab 分组侧边栏、选中 vLLM &amp; Jupyter 的一体化光学薄荷青链路与遥测仪表盘、18 ms 实时 RTT 趋势图、行内分组以及 :8000 与 :8888 多规则本地转发配置" width="840" />
@@ -105,17 +105,21 @@ swift test
 
 ## 命令行与编程 Agent 集成
 
-通过 Homebrew 安装后会自动在 `PATH` 中注册 `tunnelbar` 命令（也可直接调用 `/Applications/TunnelBar.app/Contents/MacOS/TunnelBar`）。CLI 通过 `~/.tunnelbar/control.sock`（`0o600`、校验对端 UID）与运行中的 TunnelBar 应用通信，全程不触碰 AppKit 且不会闪现 Dock 图标：
+通过 Homebrew 安装后会自动在 `PATH` 中注册 `tunnelbar` 命令（也可直接调用 `/Applications/TunnelBar.app/Contents/MacOS/TunnelBar`）。若从源码构建，可执行 `./scripts/install_cli_and_skill.sh`（通过 `--help` 查看 `--dry-run`、`--only-cli`、`--only-skill`、`--bin-dir` 与 `--skill-dir` 参数），将 `tunnelbar` 链接至 `PATH` 并将 [`skills/tunnelbar`](skills/tunnelbar/SKILL.md) 干净安装到本机 Agent Skill 目录。CLI 通过 `~/.tunnelbar/control.sock`（`0o600`、校验对端 UID）与运行中的 TunnelBar 应用通信，全程不触碰 AppKit 且不会闪现 Dock 图标：
 
 ```sh
+tunnelbar launch --wait --json
 tunnelbar list --json
-tunnelbar connect "vLLM & Jupyter" --wait --timeout 20 --json
-tunnelbar connect --group "AI Lab" --wait --json
-tunnelbar status "vLLM & Jupyter" --json
-tunnelbar disconnect "vLLM & Jupyter" --json
+tunnelbar connect --wait --timeout 20 --json -- 'vLLM & Jupyter'
+tunnelbar connect --group 'AI Lab' --wait --json
+tunnelbar status --diagnostics --json -- 'vLLM & Jupyter'
+tunnelbar add --name 'Staging API' --group 'QA Sandbox' --host 'bastion.staging.example' -L '9000:127.0.0.1:9000' --dry-run --json
+tunnelbar update --group 'Homelab' --dry-run --json -- 'Staging API'
+tunnelbar delete --dry-run --json -- 'Staging API'
+tunnelbar disconnect --json -- 'vLLM & Jupyter'
 ```
 
-命令行接口严格遵循“只读与仅触发已配置隧道”边界：仅允许查询状态与启停用户已在应用中配置好的隧道或分组，绝不暴露已保存密码、SSH 私钥内容、配置修改接口或任意 `ssh` 启动能力。编程 Agent 可直接加载 [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)，按标准流程发现端点、等待本地套接字就绪、结构化处理 `local_port_in_use` / `app_not_running` 错误并在任务完成后清理临时隧道。
+所有配置变更命令（`add`、`update`、`delete`，以及 `add --from-ssh '<ssh-cmd>'`）均支持 `--dry-run` 预览，并通过运行中的应用作为唯一 `ConfigStore` 写入方落盘（配置处于只读保护时自动拒绝）。CLI 绝不通过参数或环境变量接收密码，也不在响应中暴露已保存密码或私钥路径/内容（密码认证请在 TunnelBar 设置界面配置；`-R` 远程转发与任意 `ssh` 执行保持禁止）。编程 Agent 可直接加载 [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)，按标准流程静默拉起应用、读取 `linkQuality` 与脱敏 `recentStderr` 诊断日志、先预览再校验密钥认证配置变更，并在任务完成后安全清理临时隧道。
 
 ## 典型使用场景
 
@@ -131,7 +135,7 @@ tunnelbar disconnect "vLLM & Jupyter" --json
 - **零遥测，默认零后台探测请求。** 默认配置下，TunnelBar 自身不发起任何后台网络请求。出站流量仅发生在你主动开启的 `/usr/bin/ssh` 隧道、你手动启用的可选 ICMP 链路质量探测（`probeConnectionQuality`，默认关闭），或你主动点击 / 勾选开启的 GitHub Releases 更新检查（`autoCheckForUpdates`，默认关闭）。
 - **独立的 `0o600` 凭据隔离与保留软链接的原子写入。** 隧道配置保存在 `~/.tunnelbar/config.json`（`0o700` 目录、`0o600` `O_EXCL` + `fsync` + `rename` 原子落盘并保留 dotfiles 软链接目标，内置 v1/v2 到 v3 备份迁移及损坏/新版 schema 只读保护）。可选保存的 SSH 密码绝不写入 `config.json`、命令行 `argv` 或进程环境变量，而是独立存放于属主独占且拒绝软链接（`0o600` `O_NOFOLLOW`）的 `~/.tunnelbar/credentials.json` 中，并在删除隧道或切回密钥认证时立即擦除。
 - **加固的 `/usr/bin/ssh` 调用边界。** 每条隧道统一执行 `/usr/bin/ssh -n -N`，挂载 `-L 127.0.0.1:<local>:<remoteBind>:<remote>` 与/或 `-D 127.0.0.1:<local>` 转发规则，强制设置 `ClearAllForwardings=no`、`PermitLocalCommand=no`、`ControlMaster=no`、`ControlPath=none`、`ControlPersist=no`、`ForkAfterAuthentication=no`、`RemoteCommand=none`、`RequestTTY=no`、`ExitOnForwardFailure=yes`，并在目标主机前插入 `--` 阻断选项注入；内置自执行 `SSH_ASKPASS` 处理器严格拒绝主机指纹与 yes/no 确认提示，防止密码误回显。
-- **属主独占的 Unix 域套接字控制面（`~/.tunnelbar/control.sock`）。** 本地 CLI 仅连接 `0o700` 目录下的 `0o600` Unix 域套接字，每次接入通过 Darwin `LOCAL_PEERCRED` 严格核验对端有效 UID，限定单帧不超过 16 KiB，且仅开放已配置隧道的查询与启停接口，绝不泄露密码或私钥。
+- **属主独占的 Unix 域套接字控制面（`~/.tunnelbar/control.sock`）。** 本地 CLI 仅连接 `0o700` 目录下的 `0o600` Unix 域套接字，每次接入通过 Darwin `LOCAL_PEERCRED` 严格核验对端有效 UID，限定单帧不超过 16 KiB，仅开放状态与诊断查询、启停控制以及支持 `--dry-run` 预览的密钥认证隧道配置增删改（`add`/`update`/`delete`），拒绝 `--password`、`-R` 与只读配置写入，绝不泄露密码或私钥。
 - **仅解析 `argv` 的孤儿回收与单实例文件锁。** 孤儿进程清理通过 Darwin `KERN_PROCARGS2` 严格按 `argc` 边界解析参数（绝不读取进程环境变量内存区），在发送 `SIGTERM` 及升级 `SIGKILL` 前双重核验 `uid`、`ppid == 1`、`/usr/bin/ssh` 与 `SetEnv=TUNNELBAR_TUNNEL_ID=<UUID>` 标记，杜绝 PID 复用误杀。启动时在 `~/.tunnelbar/instance.lock` 获取 `O_CLOEXEC | O_NOFOLLOW` 排他 `flock`，重复启动自动唤醒运行中实例并干净退出。
 - **macOS 系统权限说明（默认零额外权限要求）。** TunnelBar 不申请辅助功能（Accessibility）、输入监控（Input Monitoring）、屏幕录制、完全磁盘访问、浏览器 Cookie/钥匙串读取或特权 Helper/Root 权限——即使启用可选的全局弹窗快捷键也通过 Carbon `RegisterEventHotKey` 实现，无需任何系统授权；开启 **登录时启动** 时仅通过系统标准 `SMAppService` 注册当前用户登录项；开启 **隧道故障与恢复时发送通知**（`notifyOnTunnelEvents`，默认关闭）时仅在你手动打开开关后向 macOS 申请通知权限。
 

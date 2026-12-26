@@ -70,6 +70,8 @@ shasum -a 256 -c TunnelBar-<version>-universal-macos.zip.sha256
 
 Because TunnelBar distributes a macOS `.app` bundle rather than a standalone CLI binary, Homebrew installs it as a **Cask** (`brew install --cask ...`), not a Formula. The rendered Cask also declares `binary "#{appdir}/TunnelBar.app/Contents/MacOS/TunnelBar", target: "tunnelbar"` so installing via Homebrew exposes the `tunnelbar` CLI on `PATH` automatically without adding a separate Formula or Dock icon flash.
 
+For source builds installed via `./scripts/build_app.sh --release --run`, run `./scripts/install_cli_and_skill.sh` (`--help` lists `--only-cli`, `--only-skill`, `--bin-dir`, `--skill-dir`, and `--dry-run`) to atomically link `tunnelbar` onto `PATH` (`/opt/homebrew/bin` when writable, falling back to `~/.local/bin`) and install clean regular-file copies of `skills/tunnelbar` into detected local Agent skill directories (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`).
+
 ### Artifact hosting
 
 Host every versioned release archive and checksum file on **GitHub Releases** in `willaaaaaaaaa/TunnelBar` (`https://github.com/willaaaaaaaaa/TunnelBar/releases/download/v<version>/TunnelBar-<version>-universal-macos.zip`). GitHub Releases is free for public repositories, globally CDN-backed, version-immutable when combined with tag rulesets, and directly consumable by Homebrew Cask URLs and SHA-256 verification.
