@@ -73,6 +73,11 @@ struct TunnelRuntimeDriver: Sendable {
     }
 }
 
+enum TunnelDropEdge: Equatable, Sendable {
+    case before
+    case after
+}
+
 private enum BackoffWakeReason: Sendable {
     case elapsed, networkOffline, wakeNow, cancelled
 }
@@ -259,6 +264,109 @@ final class TunnelStore {
         } else if case .failed(.invalidConfiguration) = item.state {
             transition(item, to: .disconnected)
         }
+    }
+
+    @discardableResult
+    func moveTunnel(id draggedID: UUID, relativeTo targetID: UUID, edge: TunnelDropEdge) -> Bool {
+        guard !configStore.isReadOnly,
+              draggedID != targetID,
+              let sourceIndex = items.firstIndex(where: { $0.id == draggedID }),
+              let targetItem = items.first(where: { $0.id == targetID })
+        else { return false }
+
+        let targetGroup = targetItem.config.normalizedGroup
+        var reordered = items
+        let draggedItem = reordered.remove(at: sourceIndex)
+        guard let targetIndex = reordered.firstIndex(where: { $0.id == targetID }) else { return false }
+        let insertionIndex = edge == .before ? targetIndex : targetIndex + 1
+        reordered.insert(draggedItem, at: insertionIndex)
+
+        let orderChanged = reordered.map(\.id) != items.map(\.id)
+        let groupChanged = draggedItem.config.group != targetGroup
+        guard orderChanged || groupChanged else { return false }
+
+        if groupChanged {
+            var updatedConfig = draggedItem.config
+            updatedConfig.group = targetGroup
+            draggedItem.config = updatedConfig
+        }
+        items = reordered
+        configStore.reorderTunnels(items.map(\.config))
+        return true
+    }
+
+    @discardableResult
+    func moveTunnel(id draggedID: UUID, toGroup groupName: String) -> Bool {
+        guard !configStore.isReadOnly,
+              let sourceIndex = items.firstIndex(where: { $0.id == draggedID })
+        else { return false }
+
+        let normalizedTarget = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var reordered = items
+        let draggedItem = reordered.remove(at: sourceIndex)
+
+        let insertionIndex: Int
+        if let lastIndexInTarget = reordered.lastIndex(where: { $0.config.normalizedGroup == normalizedTarget }) {
+            insertionIndex = lastIndexInTarget + 1
+        } else if draggedItem.config.normalizedGroup == normalizedTarget {
+            insertionIndex = sourceIndex
+        } else if normalizedTarget.isEmpty {
+            insertionIndex = 0
+        } else {
+            insertionIndex = reordered.count
+        }
+        reordered.insert(draggedItem, at: insertionIndex)
+
+        let orderChanged = reordered.map(\.id) != items.map(\.id)
+        let groupChanged = draggedItem.config.group != normalizedTarget
+        guard orderChanged || groupChanged else { return false }
+
+        if groupChanged {
+            var updatedConfig = draggedItem.config
+            updatedConfig.group = normalizedTarget
+            draggedItem.config = updatedConfig
+        }
+        items = reordered
+        configStore.reorderTunnels(items.map(\.config))
+        return true
+    }
+
+    @discardableResult
+    func moveGroup(named sourceGroup: String, relativeTo targetGroup: String, edge: TunnelDropEdge) -> Bool {
+        let normalizedSource = sourceGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedTarget = targetGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !configStore.isReadOnly,
+              !normalizedSource.isEmpty,
+              !normalizedTarget.isEmpty,
+              normalizedSource != normalizedTarget
+        else { return false }
+
+        let sourceItems = items.filter { $0.config.normalizedGroup == normalizedSource }
+        guard !sourceItems.isEmpty,
+              items.contains(where: { $0.config.normalizedGroup == normalizedTarget })
+        else { return false }
+
+        var remaining = items.filter { $0.config.normalizedGroup != normalizedSource }
+        let insertionIndex: Int
+        switch edge {
+        case .before:
+            guard let firstTargetIndex = remaining.firstIndex(where: { $0.config.normalizedGroup == normalizedTarget }) else {
+                return false
+            }
+            insertionIndex = firstTargetIndex
+        case .after:
+            guard let lastTargetIndex = remaining.lastIndex(where: { $0.config.normalizedGroup == normalizedTarget }) else {
+                return false
+            }
+            insertionIndex = lastTargetIndex + 1
+        }
+
+        remaining.insert(contentsOf: sourceItems, at: insertionIndex)
+        guard remaining.map(\.id) != items.map(\.id) else { return false }
+
+        items = remaining
+        configStore.reorderTunnels(items.map(\.config))
+        return true
     }
 
     func reloadFromConfigStore() {

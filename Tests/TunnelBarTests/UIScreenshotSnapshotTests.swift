@@ -125,29 +125,29 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let configURL = tempDir.appendingPathComponent("config.json")
-        let postgres = TunnelConfig(
+        let vllmJupyter = TunnelConfig(
             id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
-            name: "Prod Postgres",
-            group: "Production",
-            host: "db.example.com",
+            name: "vLLM & Jupyter",
+            group: "AI Lab",
+            host: "h100-01.lab.example",
             sshPort: 2222,
-            user: "ops",
+            user: "ml",
             authMethod: .key,
             sshKeyPath: "~/.ssh/id_ed25519",
             rules: [
-                ForwardRule(kind: .local(localPort: 15432, remoteBindAddress: "127.0.0.1", remotePort: 5432)),
-                ForwardRule(kind: .local(localPort: 15433, remoteBindAddress: "127.0.0.1", remotePort: 5433)),
+                ForwardRule(kind: .local(localPort: 8000, remoteBindAddress: "127.0.0.1", remotePort: 8000)),
+                ForwardRule(kind: .local(localPort: 8888, remoteBindAddress: "127.0.0.1", remotePort: 8888)),
             ],
             enabled: true,
             autoReconnect: true
         )
-        let vpcProxy = TunnelConfig(
+        let labSocks5 = TunnelConfig(
             id: UUID(uuidString: "22222222-2222-4222-8222-222222222222")!,
-            name: "VPC Proxy",
-            group: "Production",
-            host: "bastion.example.com",
+            name: "Lab SOCKS5",
+            group: "AI Lab",
+            host: "jump.lab.example",
             sshPort: nil,
-            user: "ops",
+            user: "ml",
             authMethod: .key,
             sshKeyPath: "",
             rules: [
@@ -156,32 +156,32 @@ final class UIScreenshotSnapshotTests: XCTestCase {
             enabled: true,
             autoReconnect: nil
         )
-        let redis = TunnelConfig(
+        let clickhouseEdge = TunnelConfig(
             id: UUID(uuidString: "33333333-3333-4333-8333-333333333333")!,
-            name: "Staging Redis",
-            group: "Staging",
-            host: "cache.example.com",
+            name: "ClickHouse Edge",
+            group: "Homelab",
+            host: "nas.home.example",
             sshPort: nil,
             user: "ops",
             authMethod: .password,
             sshKeyPath: "",
-            remotePort: 6379,
-            localPort: 6379,
+            remotePort: 8123,
+            localPort: 8123,
             remoteBindAddress: "127.0.0.1",
             enabled: false,
             autoReconnect: nil
         )
-        let grafana = TunnelConfig(
+        let forgejoGit = TunnelConfig(
             id: UUID(uuidString: "44444444-4444-4444-8444-444444444444")!,
-            name: "Metrics Grafana",
-            group: "Staging",
-            host: "metrics.example.com",
+            name: "Forgejo Git",
+            group: "Homelab",
+            host: "git.home.example",
             sshPort: nil,
-            user: "ops",
+            user: "git",
             authMethod: .key,
             sshKeyPath: "",
             remotePort: 3000,
-            localPort: 3000,
+            localPort: 3080,
             remoteBindAddress: "127.0.0.1",
             enabled: false,
             autoReconnect: true
@@ -190,7 +190,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         let io = ConfigFileIO(fileURL: configURL)
         try io.save(AppConfig(
             version: AppConfig.currentSchemaVersion,
-            tunnels: [postgres, vpcProxy, redis, grafana],
+            tunnels: [vllmJupyter, labSocks5, clickhouseEdge, forgejoGit],
             global: GlobalConfig(appLanguage: .english, probeConnectionQuality: true)
         ))
 
@@ -212,60 +212,60 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         )
 
         let store = TunnelStore(configStore: configStore, driver: driver, enableSystemMonitors: false)
-        try store.credentialStore.setPassword(String(repeating: "x", count: 12), for: redis.id)
+        try store.credentialStore.setPassword(String(repeating: "x", count: 12), for: clickhouseEdge.id)
 
         let workspace = TunnelWorkspaceModel(store: store, configStore: configStore)
         let popoverState = PopoverVisibilityState()
         popoverState.isShown = false
 
         let now = Date()
-        if let pgItem = store.item(for: postgres.id) {
-            pgItem.setState(.connected(pid: 42108, connectedAt: now.addingTimeInterval(-8_040)))
-            pgItem.setLinkQuality(TunnelLinkQualitySnapshot(
+        if let vllmItem = store.item(for: vllmJupyter.id) {
+            vllmItem.setState(.connected(pid: 42108, connectedAt: now.addingTimeInterval(-11_520)))
+            vllmItem.setLinkQuality(TunnelLinkQualitySnapshot(
                 grade: .good,
-                latestRTTMilliseconds: 24.0,
-                jitterMilliseconds: 1.6,
+                latestRTTMilliseconds: 18.0,
+                jitterMilliseconds: 1.2,
                 rollingPacketLossPercent: 0.0,
                 rttHistoryMilliseconds: [
-                    25.2, 23.8, 24.5, 22.9, 24.1, 26.0, 23.4, 24.8,
-                    23.6, 25.1, 24.0, 23.2, 24.7, 23.9, 24.3, 24.0,
+                    18.4, 17.9, 18.7, 17.5, 18.2, 19.2, 17.8, 18.5,
+                    17.6, 18.9, 18.1, 17.4, 18.6, 17.9, 18.3, 18.0,
                 ],
                 filledBarCount: 4,
                 updatedAt: now
             ))
         }
-        if let proxyItem = store.item(for: vpcProxy.id) {
-            proxyItem.setState(.connected(pid: 42119, connectedAt: now.addingTimeInterval(-2_460)))
-            proxyItem.setLinkQuality(TunnelLinkQualitySnapshot(
+        if let socksItem = store.item(for: labSocks5.id) {
+            socksItem.setState(.connected(pid: 42119, connectedAt: now.addingTimeInterval(-3_900)))
+            socksItem.setLinkQuality(TunnelLinkQualitySnapshot(
                 grade: .good,
-                latestRTTMilliseconds: 31.0,
+                latestRTTMilliseconds: 29.0,
                 jitterMilliseconds: 2.1,
                 rollingPacketLossPercent: 0.0,
                 rttHistoryMilliseconds: [
-                    30.0, 32.1, 29.8, 31.4, 33.0, 30.6, 31.2, 29.9,
-                    31.8, 30.5, 32.0, 31.1, 30.7, 31.5, 30.9, 31.0,
+                    28.5, 29.8, 28.2, 29.4, 30.6, 28.7, 29.1, 27.9,
+                    29.6, 28.4, 30.1, 29.2, 28.6, 29.5, 28.8, 29.0,
                 ],
                 filledBarCount: 4,
                 updatedAt: now
             ))
         }
-        if let redisItem = store.item(for: redis.id) {
-            redisItem.setState(.failed(.localPortInUse(port: 6379, pid: 48210, processName: "redis-server")))
+        if let clickhouseItem = store.item(for: clickhouseEdge.id) {
+            clickhouseItem.setState(.failed(.localPortInUse(port: 8123, pid: 51904, processName: "clickhouse-local")))
             let sampleStderr = """
-            Authenticated to cache.example.com ([198.51.100.24]:22) using "password".
-            bind [127.0.0.1]:6379: Address already in use
-            channel_setup_fwd_listener_tcpip: cannot listen to port: 6379
+            Authenticated to nas.home.example ([198.51.100.42]:22) using "password".
+            bind [127.0.0.1]:8123: Address already in use
+            channel_setup_fwd_listener_tcpip: cannot listen to port: 8123
             Could not request local forwarding.
             """
-            redisItem.stderrBuffer.append(Data(sampleStderr.utf8))
-            redisItem.bumpStderrRevision()
-            redisItem.isLogDrawerExpanded = true
+            clickhouseItem.stderrBuffer.append(Data(sampleStderr.utf8))
+            clickhouseItem.bumpStderrRevision()
+            clickhouseItem.isLogDrawerExpanded = true
         }
-        if let grafanaItem = store.item(for: grafana.id) {
-            grafanaItem.setState(.disconnected)
+        if let forgejoItem = store.item(for: forgejoGit.id) {
+            forgejoItem.setState(.disconnected)
         }
 
-        workspace.selectedTunnelID = postgres.id
+        workspace.selectedTunnelID = vllmJupyter.id
         workspace.selectedTab = .tunnels
         workspace.isSettingsWindowVisible = false
 
@@ -332,14 +332,14 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         XCTAssertEqual(darkSettingsImage.pixelsHigh, 1640)
 
         // Verify -D SOCKS5 inspector renders cleanly in Dark Aqua too
-        workspace.selectedTunnelID = vpcProxy.id
+        workspace.selectedTunnelID = labSocks5.id
         let darkDynamicImage = try renderViewToBitmap(
             darkSettingsView,
             fixedSize: NSSize(width: 840, height: 820),
             appearanceName: .darkAqua
         )
         XCTAssertEqual(darkDynamicImage.pixelsWide, 1680)
-        workspace.selectedTunnelID = postgres.id
+        workspace.selectedTunnelID = vllmJupyter.id
 
         guard let outputDirPath = ProcessInfo.processInfo.environment["TUNNELBAR_CAPTURE_SCREENSHOTS_DIR"],
               !outputDirPath.isEmpty
@@ -386,7 +386,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
             )
 
             workspace.selectedTab = .tunnels
-            workspace.selectedTunnelID = postgres.id
+            workspace.selectedTunnelID = vllmJupyter.id
 
             let settingsCard = LocalizedRootView(localizer: localizer) {
                 SettingsWindowView(workspaceModel: workspace, showsPreviewTabBar: true)
@@ -420,7 +420,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
                 destination: outputDir.appendingPathComponent("settings\(suffix).png")
             )
 
-            workspace.selectedTunnelID = redis.id
+            workspace.selectedTunnelID = clickhouseEdge.id
 
             let diagnosticsCard = LocalizedRootView(localizer: localizer) {
                 SettingsWindowView(workspaceModel: workspace, showsPreviewTabBar: true)

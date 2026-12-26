@@ -1227,4 +1227,118 @@ final class TunnelStateMachineTests: XCTestCase {
             "Dynamic-only SOCKS5 tunnels must not raise remoteTargetRefused warnings"
         )
     }
+
+    func testPersistentTunnelAndGroupReorderingPreservesActiveSessionsAndSyncsOpenDrafts() async throws {
+        // 1. Flat mode reorder persists to config.json and survives reload
+        let flatA = TunnelConfig(name: "Flat A", host: "a.lab.example", remotePort: 8001, localPort: 18001)
+        let flatB = TunnelConfig(name: "Flat B", host: "b.lab.example", remotePort: 8002, localPort: 18002)
+        let flatC = TunnelConfig(name: "Flat C", host: "c.lab.example", remotePort: 8003, localPort: 18003)
+
+        let flatConfigStore = try makeConfigStore(tunnels: [flatA, flatB, flatC])
+        let flatIO = ConfigFileIO(fileURL: flatConfigStore.configURL)
+        let flatStore = TunnelStore(configStore: flatConfigStore, enableSystemMonitors: false)
+        let flatWorkspace = TunnelWorkspaceModel(store: flatStore, configStore: flatConfigStore)
+
+        let flatRev0 = flatConfigStore.configRevision
+        XCTAssertFalse(flatWorkspace.moveTunnel(id: flatA.id, relativeTo: flatB.id, edge: .before))
+        XCTAssertEqual(flatConfigStore.configRevision, flatRev0)
+
+        XCTAssertTrue(flatWorkspace.moveTunnel(id: flatC.id, relativeTo: flatA.id, edge: .before))
+        XCTAssertEqual(flatStore.items.map(\.id), [flatC.id, flatA.id, flatB.id])
+        XCTAssertEqual(ConfigStore(io: flatIO).config.tunnels.map(\.id), [flatC.id, flatA.id, flatB.id])
+
+        // 2. Grouped reorder (intra-group, cross-group, group header) preserves live SSH session & syncs open draft
+        let a1 = TunnelConfig(name: "vLLM & Jupyter", group: "AI Lab", host: "h100-01.lab.example", remotePort: 8000, localPort: 8000)
+        let a2 = TunnelConfig(name: "Lab SOCKS5", group: "AI Lab", host: "jump.lab.example", rules: [ForwardRule(kind: .dynamic(localPort: 1080))])
+        let h1 = TunnelConfig(name: "ClickHouse Edge", group: "Homelab", host: "nas.home.example", remotePort: 8123, localPort: 8123)
+        let h2 = TunnelConfig(name: "Forgejo Git", group: "Homelab", host: "git.home.example", remotePort: 3000, localPort: 3080)
+        let e1 = TunnelConfig(name: "Edge Gateway", group: "Edge Proxy", host: "edge.proxy.example", rules: [ForwardRule(kind: .dynamic(localPort: 1081))])
+
+        let configStore = try makeConfigStore(tunnels: [a1, a2, h1, h2, e1])
+        let io = ConfigFileIO(fileURL: configStore.configURL)
+        let harness = MockHarness()
+        let store = TunnelStore(configStore: configStore, driver: harness.makeDriver(), enableSystemMonitors: false)
+        let workspace = TunnelWorkspaceModel(store: store, configStore: configStore)
+
+        store.connect(id: a1.id)
+        await assertEventually {
+            harness.spawnedHandles.count == 1 && store.item(for: a1.id)?.state.isConnected == true
+        }
+        let liveHandle = try XCTUnwrap(harness.spawnedHandles.first)
+
+        // Intra-group reorder keeps group, persists, and does NOT interrupt live tunnel
+        XCTAssertTrue(workspace.moveTunnel(id: a2.id, relativeTo: a1.id, edge: .before))
+        XCTAssertEqual(store.items.map(\.id), [a2.id, a1.id, h1.id, h2.id, e1.id])
+        XCTAssertEqual(store.item(for: a2.id)?.config.group, "AI Lab")
+        XCTAssertEqual(store.item(for: a1.id)?.config.group, "AI Lab")
+        XCTAssertEqual(ConfigStore(io: io).config.tunnels.map(\.id), [a2.id, a1.id, h1.id, h2.id, e1.id])
+        XCTAssertEqual(store.item(for: a1.id)?.state.isConnected, true)
+        XCTAssertTrue(store.item(for: a1.id)?.activeProcess === liveHandle)
+        XCTAssertEqual(liveHandle.sigtermCount, 0)
+        XCTAssertEqual(harness.spawnedHandles.count, 1)
+
+        // Cross-group drop onto collapsed group header updates group, syncs open draft, expands header, keeps tunnel live
+        workspace.updateConnectionField(for: a1.id) { $0.localPortText = "18000" }
+        XCTAssertTrue(workspace.isDirty(id: a1.id))
+        workspace.setGroupCollapsed(true, for: "Homelab")
+        XCTAssertTrue(workspace.isGroupCollapsed("Homelab"))
+
+        XCTAssertTrue(workspace.moveTunnel(id: a1.id, toGroup: "Homelab"))
+        XCTAssertEqual(store.items.map(\.id), [a2.id, h1.id, h2.id, a1.id, e1.id])
+        XCTAssertEqual(store.item(for: a1.id)?.config.group, "Homelab")
+        XCTAssertEqual(workspace.drafts[a1.id]?.group, "Homelab")
+        XCTAssertFalse(workspace.isGroupCollapsed("Homelab"))
+        XCTAssertEqual(store.item(for: a1.id)?.state.isConnected, true)
+        XCTAssertTrue(store.item(for: a1.id)?.activeProcess === liveHandle)
+        XCTAssertEqual(liveHandle.sigtermCount, 0)
+
+        let reloadedAfterGroupDrop = ConfigStore(io: io)
+        XCTAssertEqual(reloadedAfterGroupDrop.config.tunnels.map(\.id), [a2.id, h1.id, h2.id, a1.id, e1.id])
+        XCTAssertEqual(reloadedAfterGroupDrop.config.tunnels.first { $0.id == a1.id }?.group, "Homelab")
+
+        // Cross-group drop onto a tunnel row moves into target row's group without marking clean draft dirty
+        workspace.revertDraft(for: a1.id)
+        XCTAssertFalse(workspace.isDirty(id: a1.id))
+        XCTAssertTrue(workspace.moveTunnel(id: a1.id, relativeTo: a2.id, edge: .before))
+        XCTAssertEqual(store.items.map(\.id), [a1.id, a2.id, h1.id, h2.id, e1.id])
+        XCTAssertEqual(store.item(for: a1.id)?.config.group, "AI Lab")
+        XCTAssertFalse(workspace.isDirty(id: a1.id))
+        XCTAssertEqual(workspace.draft(for: a1.id)?.group, "AI Lab")
+        XCTAssertEqual(store.item(for: a1.id)?.state.isConnected, true)
+        XCTAssertEqual(liveHandle.sigtermCount, 0)
+
+        // Dropping sole group member onto its own group header is a safe no-op (does not move group position)
+        XCTAssertFalse(workspace.moveTunnel(id: e1.id, toGroup: "Edge Proxy"))
+        XCTAssertEqual(store.items.map(\.id), [a1.id, a2.id, h1.id, h2.id, e1.id])
+
+        // Group header reorder moves entire contiguous block before/after target group and persists across reload
+        XCTAssertTrue(workspace.moveGroup(named: "Homelab", relativeTo: "AI Lab", edge: .before))
+        XCTAssertEqual(store.items.map(\.id), [h1.id, h2.id, a1.id, a2.id, e1.id])
+        XCTAssertEqual(
+            TunnelListGrouping.sections(from: store.items).map(\.name),
+            ["Homelab", "AI Lab", "Edge Proxy"]
+        )
+        XCTAssertEqual(store.item(for: a1.id)?.state.isConnected, true)
+        XCTAssertTrue(store.item(for: a1.id)?.activeProcess === liveHandle)
+        XCTAssertEqual(liveHandle.sigtermCount, 0)
+        XCTAssertEqual(harness.spawnedHandles.count, 1)
+
+        let reloadedAfterGroupBefore = ConfigStore(io: io)
+        let reloadedStore = TunnelStore(configStore: reloadedAfterGroupBefore, enableSystemMonitors: false)
+        XCTAssertEqual(
+            TunnelListGrouping.sections(from: reloadedStore.items).map(\.name),
+            ["Homelab", "AI Lab", "Edge Proxy"]
+        )
+        XCTAssertEqual(reloadedAfterGroupBefore.config.tunnels.map(\.id), [h1.id, h2.id, a1.id, a2.id, e1.id])
+
+        XCTAssertTrue(workspace.moveGroup(named: "Homelab", relativeTo: "Edge Proxy", edge: .after))
+        XCTAssertEqual(store.items.map(\.id), [a1.id, a2.id, e1.id, h1.id, h2.id])
+        XCTAssertEqual(
+            TunnelListGrouping.sections(from: store.items).map(\.name),
+            ["AI Lab", "Edge Proxy", "Homelab"]
+        )
+        XCTAssertEqual(ConfigStore(io: io).config.tunnels.map(\.id), [a1.id, a2.id, e1.id, h1.id, h2.id])
+        XCTAssertEqual(store.item(for: a1.id)?.state.isConnected, true)
+        XCTAssertEqual(liveHandle.sigtermCount, 0)
+    }
 }

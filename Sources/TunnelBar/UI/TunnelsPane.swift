@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum SSHImportSheetTab: String, CaseIterable, Identifiable, Sendable {
     case pasteCommand
@@ -14,6 +15,24 @@ private struct SSHImportSheetPresentation: Identifiable {
     let applyToActiveDraft: Bool
 }
 
+private enum SidebarDragPayload: Equatable, Sendable {
+    case tunnel(UUID)
+    case group(String)
+
+    var encoded: String {
+        switch self {
+        case let .tunnel(id): "tunnel:\(id.uuidString)"
+        case let .group(name): "group:\(name)"
+        }
+    }
+}
+
+private enum SidebarDropTarget: Equatable {
+    case tunnel(UUID, TunnelDropEdge)
+    case groupHeaderEdge(String, TunnelDropEdge)
+    case groupHeaderMember(String)
+}
+
 struct TunnelsPane: View {
     @Environment(Localizer.self) private var localizer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,10 +41,14 @@ struct TunnelsPane: View {
     @State private var pendingDeleteID: UUID?
     @State private var importSheet: SSHImportSheetPresentation?
     @State private var sidebarFilter = ""
+    @State private var draggedPayload: SidebarDragPayload?
+    @State private var dropTarget: SidebarDropTarget?
+    @State private var dragCleanupTask: Task<Void, Never>?
 
     private var store: TunnelStore { workspaceModel.store }
     private var configStore: ConfigStore { workspaceModel.configStore }
     private var hasActiveFilter: Bool { !sidebarFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var isDragEnabled: Bool { !configStore.isReadOnly && !hasActiveFilter }
 
     private var pendingDeleteName: String {
         guard let id = pendingDeleteID, let item = store.item(for: id) else { return localizer("tunnel.untitled") }
@@ -109,23 +132,54 @@ struct TunnelsPane: View {
                     ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
                         if section.isNamedGroup {
                             let isCollapsed = !hasActiveFilter && workspaceModel.isGroupCollapsed(section.name)
-                            SidebarGroupHeaderRow(
-                                section: section,
-                                isCollapsed: isCollapsed,
-                                canConnect: store.canConnectGroup(section.name),
-                                canDisconnect: store.canDisconnectGroup(section.name),
-                                onToggleCollapse: {
-                                    if reduceMotion {
-                                        workspaceModel.toggleGroupCollapsed(section.name)
-                                    } else {
-                                        withAnimation(.spring(duration: 0.20, bounce: 0)) {
-                                            workspaceModel.toggleGroupCollapsed(section.name)
-                                        }
+                            let isGroupBeingDragged = draggedPayload == .group(section.name)
+                            let isGroupMemberHighlight = dropTarget == .groupHeaderMember(section.name)
+                            let groupDropEdge: TunnelDropEdge? = {
+                                if case let .groupHeaderEdge(name, edge) = dropTarget, name == section.name {
+                                    return edge
+                                }
+                                return nil
+                            }()
+
+                            DraggableSidebarGroupHeader(
+                                groupName: section.name,
+                                isDragEnabled: isDragEnabled,
+                                isBeingDragged: isGroupBeingDragged,
+                                dropEdge: groupDropEdge,
+                                draggedPayload: $draggedPayload,
+                                dropTarget: $dropTarget,
+                                onBeginDrag: { beginDrag(.group(section.name)) },
+                                onMoveTunnelToGroup: { draggedID, targetGroup in
+                                    performReorderMutation {
+                                        _ = workspaceModel.moveTunnel(id: draggedID, toGroup: targetGroup)
                                     }
                                 },
-                                onConnectGroup: { store.connectGroup(section.name) },
-                                onDisconnectGroup: { store.disconnectGroup(section.name) }
-                            )
+                                onMoveGroup: { sourceGroup, targetGroup, edge in
+                                    performReorderMutation {
+                                        _ = workspaceModel.moveGroup(named: sourceGroup, relativeTo: targetGroup, edge: edge)
+                                    }
+                                },
+                                onEndDrag: endDrag
+                            ) {
+                                SidebarGroupHeaderRow(
+                                    section: section,
+                                    isCollapsed: isCollapsed,
+                                    isDropHighlighted: isGroupMemberHighlight,
+                                    canConnect: store.canConnectGroup(section.name),
+                                    canDisconnect: store.canDisconnectGroup(section.name),
+                                    onToggleCollapse: {
+                                        if reduceMotion {
+                                            workspaceModel.toggleGroupCollapsed(section.name)
+                                        } else {
+                                            withAnimation(.spring(duration: 0.20, bounce: 0)) {
+                                                workspaceModel.toggleGroupCollapsed(section.name)
+                                            }
+                                        }
+                                    },
+                                    onConnectGroup: { store.connectGroup(section.name) },
+                                    onDisconnectGroup: { store.disconnectGroup(section.name) }
+                                )
+                            }
                             .padding(.top, sectionIndex == 0 ? 0 : 6)
 
                             if !isCollapsed {
@@ -178,6 +232,53 @@ struct TunnelsPane: View {
             sidebarFooter
         }
         .background(VisualEffectView(material: .sidebar, blendingMode: .behindWindow))
+        .onChange(of: isDragEnabled) { _, enabled in
+            if !enabled { endDrag() }
+        }
+        .onDisappear { endDrag() }
+    }
+
+    private func beginDrag(_ payload: SidebarDragPayload) -> NSItemProvider {
+        draggedPayload = payload
+        dropTarget = nil
+        scheduleStaleDragCleanup()
+        return NSItemProvider(object: payload.encoded as NSString)
+    }
+
+    private func endDrag() {
+        dragCleanupTask?.cancel()
+        dragCleanupTask = nil
+        draggedPayload = nil
+        dropTarget = nil
+    }
+
+    private func performReorderMutation(_ mutation: () -> Void) {
+        if reduceMotion {
+            mutation()
+        } else {
+            withAnimation(.spring(duration: 0.22, bounce: 0)) {
+                mutation()
+            }
+        }
+    }
+
+    private func scheduleStaleDragCleanup() {
+        dragCleanupTask?.cancel()
+        dragCleanupTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            while !Task.isCancelled && draggedPayload != nil {
+                if (NSEvent.pressedMouseButtons & 1) == 0 {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if !Task.isCancelled && (NSEvent.pressedMouseButtons & 1) == 0 {
+                        draggedPayload = nil
+                        dropTarget = nil
+                        dragCleanupTask = nil
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
     }
 
     private func sidebarRow(for item: TunnelItem) -> some View {
@@ -190,44 +291,68 @@ struct TunnelsPane: View {
         )
         let subtitle = draft.map { sidebarSubtitle(rules: $0.rules, host: $0.host) }
             ?? sidebarSubtitle(config: item.config)
-        return SidebarRowChrome(
-            title: displayName,
-            subtitle: subtitle,
-            isSelected: workspaceModel.selectedTunnelID == item.id,
-            showsDirtyDot: workspaceModel.isDirty(id: item.id),
-            onSelect: { workspaceModel.selectTunnel(id: item.id) },
-            icon: { StatusGlyph(state: item.state, isAnimated: workspaceModel.isSettingsWindowVisible, size: 12) },
-            menu: {
-                Button { store.toggle(id: item.id) } label: {
-                    Text(verbatim: localizer(item.state.isRunningOrPending ? "popover.row.disconnect" : "popover.row.connect"))
-                }
-                Divider()
-                Button {
-                    let sourceName = TunnelStatusFormatter.displayName(
-                        name: item.config.name,
-                        host: item.config.host,
-                        remotePort: item.config.remotePort,
-                        localizer: localizer
-                    )
-                    workspaceModel.duplicateTunnel(id: item.id, copiedName: localizer("tunnels.copy_suffix", sourceName))
-                } label: {
-                    Text(verbatim: localizer("tunnels.duplicate"))
-                }
-                .disabled(configStore.isReadOnly)
-                Button {
-                    TunnelStatusFormatter.copyToPasteboard(
-                        SSHCommandBuilder.displayCommand(for: item.config, global: configStore.config.global)
-                    )
-                } label: {
-                    Text(verbatim: localizer("popover.row.copy_ssh"))
-                }
-                Divider()
-                Button(role: .destructive) { pendingDeleteID = item.id } label: {
-                    Text(verbatim: localizer("tunnels.delete_short"))
-                }
-                .disabled(configStore.isReadOnly)
+        let isBeingDragged = draggedPayload == .tunnel(item.id)
+        let rowDropEdge: TunnelDropEdge? = {
+            if case let .tunnel(targetID, edge) = dropTarget, targetID == item.id {
+                return edge
             }
-        )
+            return nil
+        }()
+
+        return DraggableSidebarRow(
+            tunnelID: item.id,
+            isDragEnabled: isDragEnabled,
+            isBeingDragged: isBeingDragged,
+            dropEdge: rowDropEdge,
+            draggedPayload: $draggedPayload,
+            dropTarget: $dropTarget,
+            onBeginDrag: { beginDrag(.tunnel(item.id)) },
+            onMoveTunnel: { draggedID, targetID, edge in
+                performReorderMutation {
+                    _ = workspaceModel.moveTunnel(id: draggedID, relativeTo: targetID, edge: edge)
+                }
+            },
+            onEndDrag: endDrag
+        ) {
+            SidebarRowChrome(
+                title: displayName,
+                subtitle: subtitle,
+                isSelected: workspaceModel.selectedTunnelID == item.id,
+                showsDirtyDot: workspaceModel.isDirty(id: item.id),
+                onSelect: { workspaceModel.selectTunnel(id: item.id) },
+                icon: { StatusGlyph(state: item.state, isAnimated: workspaceModel.isSettingsWindowVisible, size: 12) },
+                menu: {
+                    Button { store.toggle(id: item.id) } label: {
+                        Text(verbatim: localizer(item.state.isRunningOrPending ? "popover.row.disconnect" : "popover.row.connect"))
+                    }
+                    Divider()
+                    Button {
+                        let sourceName = TunnelStatusFormatter.displayName(
+                            name: item.config.name,
+                            host: item.config.host,
+                            remotePort: item.config.remotePort,
+                            localizer: localizer
+                        )
+                        workspaceModel.duplicateTunnel(id: item.id, copiedName: localizer("tunnels.copy_suffix", sourceName))
+                    } label: {
+                        Text(verbatim: localizer("tunnels.duplicate"))
+                    }
+                    .disabled(configStore.isReadOnly)
+                    Button {
+                        TunnelStatusFormatter.copyToPasteboard(
+                            SSHCommandBuilder.displayCommand(for: item.config, global: configStore.config.global)
+                        )
+                    } label: {
+                        Text(verbatim: localizer("popover.row.copy_ssh"))
+                    }
+                    Divider()
+                    Button(role: .destructive) { pendingDeleteID = item.id } label: {
+                        Text(verbatim: localizer("tunnels.delete_short"))
+                    }
+                    .disabled(configStore.isReadOnly)
+                }
+            )
+        }
     }
 
     private var sidebarFooter: some View {
@@ -348,6 +473,7 @@ private struct SidebarGroupHeaderRow: View {
 
     let section: TunnelGroupSection
     let isCollapsed: Bool
+    var isDropHighlighted = false
     let canConnect: Bool
     let canDisconnect: Bool
     let onToggleCollapse: () -> Void
@@ -394,7 +520,18 @@ private struct SidebarGroupHeaderRow: View {
             .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                    .fill(
+                        isDropHighlighted
+                            ? Color.accentColor.opacity(0.14)
+                            : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        isDropHighlighted ? Color.accentColor.opacity(0.45) : Color.clear,
+                        lineWidth: 1
+                    )
             )
             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
@@ -410,6 +547,285 @@ private struct SidebarGroupHeaderRow: View {
                 Text(verbatim: localizer("menu.group.disconnect"))
             }
             .disabled(!canDisconnect)
+        }
+    }
+}
+
+private struct SidebarDropInsertionLine: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 5, height: 5)
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(height: 2)
+        }
+        .padding(.horizontal, 4)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct ConditionalSidebarDragModifier: ViewModifier {
+    let isEnabled: Bool
+    let onBeginDrag: () -> NSItemProvider
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.onDrag(onBeginDrag)
+        } else {
+            content
+        }
+    }
+}
+
+private struct DraggableSidebarRow<Content: View>: View {
+    let tunnelID: UUID
+    let isDragEnabled: Bool
+    let isBeingDragged: Bool
+    let dropEdge: TunnelDropEdge?
+    @Binding var draggedPayload: SidebarDragPayload?
+    @Binding var dropTarget: SidebarDropTarget?
+    let onBeginDrag: () -> NSItemProvider
+    let onMoveTunnel: (UUID, UUID, TunnelDropEdge) -> Void
+    let onEndDrag: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var rowHeight: CGFloat = 44
+
+    var body: some View {
+        content()
+            .opacity(isBeingDragged ? 0.45 : 1.0)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { rowHeight = proxy.size.height }
+                        .onChange(of: proxy.size.height) { _, newHeight in rowHeight = newHeight }
+                }
+            }
+            .overlay(alignment: .top) {
+                if dropEdge == .before {
+                    SidebarDropInsertionLine().offset(y: -2.5)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if dropEdge == .after {
+                    SidebarDropInsertionLine().offset(y: 2.5)
+                }
+            }
+            .modifier(ConditionalSidebarDragModifier(isEnabled: isDragEnabled, onBeginDrag: onBeginDrag))
+            .onDrop(
+                of: [UTType.plainText],
+                delegate: SidebarTunnelDropDelegate(
+                    targetID: tunnelID,
+                    rowHeight: rowHeight,
+                    isDragEnabled: isDragEnabled,
+                    draggedPayload: $draggedPayload,
+                    dropTarget: $dropTarget,
+                    onMoveTunnel: onMoveTunnel,
+                    onEndDrag: onEndDrag
+                )
+            )
+    }
+}
+
+private struct DraggableSidebarGroupHeader<Content: View>: View {
+    let groupName: String
+    let isDragEnabled: Bool
+    let isBeingDragged: Bool
+    let dropEdge: TunnelDropEdge?
+    @Binding var draggedPayload: SidebarDragPayload?
+    @Binding var dropTarget: SidebarDropTarget?
+    let onBeginDrag: () -> NSItemProvider
+    let onMoveTunnelToGroup: (UUID, String) -> Void
+    let onMoveGroup: (String, String, TunnelDropEdge) -> Void
+    let onEndDrag: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var rowHeight: CGFloat = 24
+
+    var body: some View {
+        content()
+            .opacity(isBeingDragged ? 0.45 : 1.0)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { rowHeight = proxy.size.height }
+                        .onChange(of: proxy.size.height) { _, newHeight in rowHeight = newHeight }
+                }
+            }
+            .overlay(alignment: .top) {
+                if dropEdge == .before {
+                    SidebarDropInsertionLine().offset(y: -2.5)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if dropEdge == .after {
+                    SidebarDropInsertionLine().offset(y: 2.5)
+                }
+            }
+            .modifier(ConditionalSidebarDragModifier(isEnabled: isDragEnabled, onBeginDrag: onBeginDrag))
+            .onDrop(
+                of: [UTType.plainText],
+                delegate: SidebarGroupDropDelegate(
+                    groupName: groupName,
+                    rowHeight: rowHeight,
+                    isDragEnabled: isDragEnabled,
+                    draggedPayload: $draggedPayload,
+                    dropTarget: $dropTarget,
+                    onMoveTunnelToGroup: onMoveTunnelToGroup,
+                    onMoveGroup: onMoveGroup,
+                    onEndDrag: onEndDrag
+                )
+            )
+    }
+}
+
+private struct SidebarTunnelDropDelegate: DropDelegate {
+    let targetID: UUID
+    let rowHeight: CGFloat
+    let isDragEnabled: Bool
+    @Binding var draggedPayload: SidebarDragPayload?
+    @Binding var dropTarget: SidebarDropTarget?
+    let onMoveTunnel: (UUID, UUID, TunnelDropEdge) -> Void
+    let onEndDrag: () -> Void
+
+    private func resolvedEdge(for info: DropInfo) -> TunnelDropEdge {
+        info.location.y < (max(rowHeight, 1) / 2) ? .before : .after
+    }
+
+    private func clearIfCurrentTarget() {
+        if case let .tunnel(currentID, _) = dropTarget, currentID == targetID {
+            dropTarget = nil
+        }
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        guard isDragEnabled,
+              info.hasItemsConforming(to: [UTType.plainText]),
+              case let .tunnel(draggedID) = draggedPayload
+        else { return false }
+        return draggedID != targetID
+    }
+
+    func dropEntered(info: DropInfo) {
+        _ = dropUpdated(info: info)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard isDragEnabled,
+              case let .tunnel(draggedID) = draggedPayload,
+              draggedID != targetID
+        else {
+            clearIfCurrentTarget()
+            return DropProposal(operation: .cancel)
+        }
+        dropTarget = .tunnel(targetID, resolvedEdge(for: info))
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        clearIfCurrentTarget()
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard isDragEnabled,
+              case let .tunnel(draggedID) = draggedPayload,
+              draggedID != targetID
+        else {
+            onEndDrag()
+            return false
+        }
+        let edge = resolvedEdge(for: info)
+        onMoveTunnel(draggedID, targetID, edge)
+        onEndDrag()
+        return true
+    }
+}
+
+private struct SidebarGroupDropDelegate: DropDelegate {
+    let groupName: String
+    let rowHeight: CGFloat
+    let isDragEnabled: Bool
+    @Binding var draggedPayload: SidebarDragPayload?
+    @Binding var dropTarget: SidebarDropTarget?
+    let onMoveTunnelToGroup: (UUID, String) -> Void
+    let onMoveGroup: (String, String, TunnelDropEdge) -> Void
+    let onEndDrag: () -> Void
+
+    private func resolvedEdge(for info: DropInfo) -> TunnelDropEdge {
+        info.location.y < (max(rowHeight, 1) / 2) ? .before : .after
+    }
+
+    private func clearIfCurrentTarget() {
+        switch dropTarget {
+        case let .groupHeaderEdge(currentGroup, _) where currentGroup == groupName,
+             let .groupHeaderMember(currentGroup) where currentGroup == groupName:
+            dropTarget = nil
+        default:
+            break
+        }
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        guard isDragEnabled,
+              info.hasItemsConforming(to: [UTType.plainText]),
+              let payload = draggedPayload
+        else { return false }
+        switch payload {
+        case .tunnel:
+            return true
+        case let .group(sourceGroup):
+            return sourceGroup != groupName
+        }
+    }
+
+    func dropEntered(info: DropInfo) {
+        _ = dropUpdated(info: info)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard isDragEnabled, let payload = draggedPayload else {
+            clearIfCurrentTarget()
+            return DropProposal(operation: .cancel)
+        }
+        switch payload {
+        case .tunnel:
+            dropTarget = .groupHeaderMember(groupName)
+            return DropProposal(operation: .move)
+        case let .group(sourceGroup):
+            guard sourceGroup != groupName else {
+                clearIfCurrentTarget()
+                return DropProposal(operation: .cancel)
+            }
+            dropTarget = .groupHeaderEdge(groupName, resolvedEdge(for: info))
+            return DropProposal(operation: .move)
+        }
+    }
+
+    func dropExited(info: DropInfo) {
+        clearIfCurrentTarget()
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard isDragEnabled, let payload = draggedPayload else {
+            onEndDrag()
+            return false
+        }
+        switch payload {
+        case let .tunnel(draggedID):
+            onMoveTunnelToGroup(draggedID, groupName)
+            onEndDrag()
+            return true
+        case let .group(sourceGroup):
+            guard sourceGroup != groupName else {
+                onEndDrag()
+                return false
+            }
+            let edge = resolvedEdge(for: info)
+            onMoveGroup(sourceGroup, groupName, edge)
+            onEndDrag()
+            return true
         }
     }
 }

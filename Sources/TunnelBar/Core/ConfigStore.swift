@@ -291,6 +291,16 @@ final class ConfigStore {
         persist()
     }
 
+    func reorderTunnels(_ orderedTunnels: [TunnelConfig]) {
+        guard !isReadOnly,
+              orderedTunnels.count == config.tunnels.count,
+              Set(orderedTunnels.map(\.id)) == Set(config.tunnels.map(\.id)),
+              orderedTunnels != config.tunnels
+        else { return }
+        config.tunnels = orderedTunnels
+        persist()
+    }
+
     func deleteTunnel(id: UUID) { mutateIfWritable { config.tunnels.removeAll { $0.id == id } } }
     func updateGlobal(_ global: GlobalConfig) { mutateIfWritable { config.global = global } }
 

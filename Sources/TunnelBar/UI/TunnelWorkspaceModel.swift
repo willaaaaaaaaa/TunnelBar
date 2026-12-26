@@ -699,6 +699,48 @@ final class TunnelWorkspaceModel {
         updateMetadata(for: id) { $0.group = group }
     }
 
+    @discardableResult
+    func moveTunnel(id draggedID: UUID, relativeTo targetID: UUID, edge: TunnelDropEdge) -> Bool {
+        guard !configStore.isReadOnly else { return false }
+        let moved = store.moveTunnel(id: draggedID, relativeTo: targetID, edge: edge)
+        if moved, let updatedGroup = store.item(for: draggedID)?.config.group {
+            syncDraftGroup(for: draggedID, group: updatedGroup)
+            if !updatedGroup.isEmpty, isGroupCollapsed(updatedGroup) {
+                setGroupCollapsed(false, for: updatedGroup)
+            }
+        }
+        return moved
+    }
+
+    @discardableResult
+    func moveTunnel(id draggedID: UUID, toGroup groupName: String) -> Bool {
+        guard !configStore.isReadOnly else { return false }
+        let normalized = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let moved = store.moveTunnel(id: draggedID, toGroup: normalized)
+        if moved, let updatedGroup = store.item(for: draggedID)?.config.group {
+            syncDraftGroup(for: draggedID, group: updatedGroup)
+        }
+        if !normalized.isEmpty,
+           isGroupCollapsed(normalized),
+           store.item(for: draggedID)?.config.normalizedGroup == normalized
+        {
+            setGroupCollapsed(false, for: normalized)
+        }
+        return moved
+    }
+
+    @discardableResult
+    func moveGroup(named sourceGroup: String, relativeTo targetGroup: String, edge: TunnelDropEdge) -> Bool {
+        guard !configStore.isReadOnly else { return false }
+        return store.moveGroup(named: sourceGroup, relativeTo: targetGroup, edge: edge)
+    }
+
+    private func syncDraftGroup(for id: UUID, group: String) {
+        guard var openDraft = drafts[id] else { return }
+        openDraft.group = group
+        drafts[id] = openDraft
+    }
+
     func updateMetadata(for id: UUID, _ mutate: (inout TunnelDraft) -> Void) {
         mutateDraft(for: id, mutate: mutate) { item, current in
             pendingNameSaveTasks.removeValue(forKey: id)?.cancel()

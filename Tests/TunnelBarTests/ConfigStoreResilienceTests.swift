@@ -454,4 +454,69 @@ final class ConfigStoreResilienceTests: XCTestCase {
         }
         reacquired.release()
     }
+
+    @MainActor
+    func testReorderTunnelsPersistsAtomicallyAndRejectsMismatchedIDSetsOrReadOnly() throws {
+        let dir = try makeTempDir("reorder")
+        let configURL = dir.appendingPathComponent("config.json")
+        let io = ConfigFileIO(fileURL: configURL)
+
+        let t1 = TunnelConfig(name: "First", host: "one.lab.example", remotePort: 8001, localPort: 18001)
+        let t2 = TunnelConfig(name: "Second", host: "two.lab.example", remotePort: 8002, localPort: 18002)
+        let t3 = TunnelConfig(name: "Third", host: "three.lab.example", remotePort: 8003, localPort: 18003)
+        try io.save(AppConfig(version: AppConfig.currentSchemaVersion, tunnels: [t1, t2, t3]))
+
+        let store = ConfigStore(io: io)
+        let rev0 = store.configRevision
+
+        // Identical order is a no-op
+        store.reorderTunnels([t1, t2, t3])
+        XCTAssertEqual(store.configRevision, rev0)
+
+        // Dropped tunnel rejected
+        store.reorderTunnels([t1, t2])
+        XCTAssertEqual(store.configRevision, rev0)
+        XCTAssertEqual(store.config.tunnels.map(\.id), [t1.id, t2.id, t3.id])
+
+        // Duplicate tunnel ID with matching count rejected
+        store.reorderTunnels([t1, t1, t3])
+        XCTAssertEqual(store.configRevision, rev0)
+        XCTAssertEqual(store.config.tunnels.map(\.id), [t1.id, t2.id, t3.id])
+
+        // Unknown tunnel ID rejected
+        let stranger = TunnelConfig(name: "Stranger", host: "stranger.lab.example", remotePort: 8004, localPort: 18004)
+        store.reorderTunnels([t1, t2, stranger])
+        XCTAssertEqual(store.configRevision, rev0)
+        XCTAssertEqual(store.config.tunnels.map(\.id), [t1.id, t2.id, t3.id])
+
+        // Valid reorder persists atomically with 0o600 mode and survives reload
+        var movedT3 = t3
+        movedT3.group = "AI Lab"
+        store.reorderTunnels([movedT3, t1, t2])
+        XCTAssertEqual(store.configRevision, rev0 + 1)
+        XCTAssertEqual(store.config.tunnels.map(\.id), [t3.id, t1.id, t2.id])
+        XCTAssertEqual(try posixMode(of: configURL), 0o600)
+
+        let reloaded = ConfigStore(io: io)
+        XCTAssertEqual(reloaded.config.tunnels.map(\.id), [t3.id, t1.id, t2.id])
+        XCTAssertEqual(reloaded.config.tunnels.first?.group, "AI Lab")
+
+        // Read-only schema v4 config rejects reorderTunnels without writing
+        let v4URL = dir.appendingPathComponent("v4-reorder.json")
+        let v4Data = Data("""
+        {
+          "version": 4,
+          "tunnels": [
+            { "id": "\(t1.id.uuidString)", "name": "One", "host": "one.lab.example", "rules": [{ "type": "local", "localPort": 18001, "remoteBindAddress": "127.0.0.1", "remotePort": 8001 }] },
+            { "id": "\(t2.id.uuidString)", "name": "Two", "host": "two.lab.example", "rules": [{ "type": "local", "localPort": 18002, "remoteBindAddress": "127.0.0.1", "remotePort": 8002 }] }
+          ]
+        }
+        """.utf8)
+        try v4Data.write(to: v4URL)
+        let v4Store = ConfigStore(io: ConfigFileIO(fileURL: v4URL))
+        XCTAssertTrue(v4Store.isReadOnly)
+        v4Store.reorderTunnels(Array(v4Store.config.tunnels.reversed()))
+        XCTAssertEqual(v4Store.config.tunnels.map(\.id), [t1.id, t2.id])
+        XCTAssertEqual(try Data(contentsOf: v4URL), v4Data)
+    }
 }
