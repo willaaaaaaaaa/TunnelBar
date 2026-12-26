@@ -14,21 +14,11 @@ private final class DragTestOffscreenWindow: NSWindow {
 
 @MainActor
 final class SidebarDragReorderTests: XCTestCase {
-    private var tempDirs: [URL] = []
-
-    override func tearDown() async throws {
-        for dir in tempDirs {
-            try? FileManager.default.removeItem(at: dir)
-        }
-        tempDirs.removeAll()
-        try await super.tearDown()
-    }
-
     private func makeTempDir(_ label: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("tunnelbar-sidebar-drag-\(label)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        tempDirs.append(dir)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         return dir
     }
 
