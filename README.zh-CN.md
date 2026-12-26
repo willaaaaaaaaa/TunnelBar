@@ -93,7 +93,7 @@ swift test
 - **零凭据泄露的密钥 / 密码双认证模式。** 单条隧道可自由选择 **密钥认证**（复用 `ssh-agent`、`~/.ssh/config` 或指定私钥路径，强制 `BatchMode=yes`）与 **密码认证**（强制 `NumberOfPasswordPrompts=1` 并通过应用自身早期 `SSH_ASKPASS` 模式读取 `0o600` `credentials.json`，密码错误仅失败一次，绝不循环重试触发服务端 `fail2ban` 封禁）。
 - **套接字级就绪探针与明暗自适应 `stderr` 诊断抽屉。** 借助 Darwin `proc_pidfdinfo` 单次遍历核验子进程全部本地监听套接字就绪状态，不向远端业务服务发送任何虚假 TCP 探测包；实时捕获远端目标端口拒连（`open failed`）与本地端口遮蔽告警，并在明暗同色调内凹抽屉内提供一键拷贝的加固 `/usr/bin/ssh` 命令预览与带故障行高亮的 64 KiB 循环 `stderr` 日志。
 - **原生三栏设置窗口、持久化拖拽排序、双语切换与更新检查。** 采用原生 `.preference` 工具栏（**隧道**、**通用**、**关于**），支持在侧边栏直接拖拽调整隧道顺序（组内排序、跨组移动、拖入分组标题或平铺排序）与分组显示顺序且不断开活动 SSH 会话（持久化落盘并即时同步到菜单栏弹窗），支持 English、`简体中文` 与跟随 macOS 免重启即时切换，集成登录时启动（`SMAppService`）、可选的聚合式 macOS 隧道故障与恢复通知（**设置 → 通用**，默认关闭，3 秒窗口聚合突发掉线与唤醒恢复，点击通知横幅直达对应隧道的诊断日志）以及可选的 GitHub Releases 版本检查与 Homebrew 升级命令一键拷贝。
-- **安全的本地 CLI 控制与内置 Agent Skill。** 通过属主独占的 `0o600` Unix 域套接字（`~/.tunnelbar/control.sock`，使用 Darwin `LOCAL_PEERCRED` 校验对端 UID）为脚本与编程 Agent 提供无 Dock 图标闪动的命令行控制——支持静默拉起应用（`tunnelbar launch --wait --json`）、查询状态与诊断（`list`、`status --diagnostics`）、启停隧道或分组（`connect --wait`、`disconnect`）以及带 `--dry-run` 预览的密钥认证配置管理（`add`、`update`、`delete`），并附带可直接加载的 [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)。
+- **安全的本地 CLI 控制与内置 Agent Skill。** 通过属主独占的 `0o600` Unix 域套接字（`~/.tunnelbar/control.sock`，使用 Darwin `LOCAL_PEERCRED` 校验对端 UID）为脚本与编程 Agent 提供无 Dock 图标闪动的命令行控制，支持静默拉起应用（`tunnelbar launch --wait --json`）、查询状态与诊断（`list`、`status --diagnostics`）、启停隧道或分组（`connect --wait`、`disconnect`）以及带 `--dry-run` 预览的密钥认证配置管理（`add`、`update`、`delete`）。每个 `TunnelBar.app` 均内置与版本匹配的 [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)，支持离线 `tunnelbar skill install` 与 `tunnelbar skill show`，并兼容 `npx skills add` 与 `gh skill install`。
 
 <p align="left">
   <img src="assets/screenshots/settings-zh.png" alt="TunnelBar 设置窗口隧道页，展示 AI Lab 与 Homelab 分组侧边栏、选中 vLLM &amp; Jupyter 的一体化光学薄荷青链路与遥测仪表盘、18 ms 实时 RTT 趋势图、行内分组以及 :8000 与 :8888 多规则本地转发配置" width="840" />
@@ -105,7 +105,41 @@ swift test
 
 ## 命令行与编程 Agent 集成
 
-通过 Homebrew 安装后会自动在 `PATH` 中注册 `tunnelbar` 命令（也可直接调用 `/Applications/TunnelBar.app/Contents/MacOS/TunnelBar`）。若从源码构建，可执行 `./scripts/install_cli_and_skill.sh`（通过 `--help` 查看 `--dry-run`、`--only-cli`、`--only-skill`、`--bin-dir` 与 `--skill-dir` 参数），将 `tunnelbar` 链接至 `PATH` 并将 [`skills/tunnelbar`](skills/tunnelbar/SKILL.md) 干净安装到本机 Agent Skill 目录。CLI 通过 `~/.tunnelbar/control.sock`（`0o600`、校验对端 UID）与运行中的 TunnelBar 应用通信，全程不触碰 AppKit 且不会闪现 Dock 图标：
+通过 Homebrew 安装会自动将 `tunnelbar` 链接至 `PATH`，你也可以直接调用 `/Applications/TunnelBar.app/Contents/MacOS/TunnelBar`。实时控制命令通过 `~/.tunnelbar/control.sock`（`0o600`，使用 Darwin `LOCAL_PEERCRED` 校验对端 UID）与运行中的 TunnelBar 应用通信，不会闪现 Dock 图标。离线 `tunnelbar skill` 命令直接读取 `TunnelBar.app` 内置的 Skill，无需启动图形界面。
+
+### 安装 Agent Skill
+
+TunnelBar 附带配套 Agent Skill（[`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)），让编程 Agent 掌握静默拉起 TunnelBar、查看 `linkQuality` 与脱敏 `recentStderr` 诊断日志、通过 `--dry-run` 预览密钥认证配置变更以及清理临时隧道的完整流程。
+
+**社区跨 Agent 安装器。** 仓库推送到 GitHub 后开箱可用，无需额外配置。通过 `skills.sh` 可一键安装到 Claude Code、Codex、Cursor、Antigravity、OpenCode 等兼容 Agent，也可通过 GitHub CLI 的 `gh skill` 预览功能安装：
+
+```sh
+npx skills add willaaaaaaaaa/TunnelBar
+gh skill install willaaaaaaaaa/TunnelBar
+```
+
+**从 `TunnelBar.app` 离线安装。** 不依赖 Node.js，也无需克隆仓库。每个打包后的 `TunnelBar.app` 均在 `Contents/Resources/skills/tunnelbar/` 内置与当前应用版本严格匹配的 `skills/tunnelbar/SKILL.md`：
+
+```sh
+tunnelbar skill install
+tunnelbar skill install --dry-run
+tunnelbar skill install --skill-dir ~/.claude/skills
+tunnelbar skill show
+```
+
+`tunnelbar skill install` 会自动识别 `~/.agents/skills`、`~/.claude/skills`、`~/.codex/skills`、`~/.gemini/config/skills` 中的本机 Agent Skill 目录并写入干净的常规文件副本。可通过 `--skill-dir <dir>` 指定目标目录、`--dry-run` 预览变更或 `--json` 输出结构化结果。`tunnelbar skill show` 原样输出内置 `SKILL.md` Markdown 内容并支持 `--json`。如果不希望安装全局 Skill 文件，可以在项目 `AGENTS.md` 里写一句精简规则，引导 Agent 在调用 `tunnelbar` 前先执行 `tunnelbar skill show`。
+
+**从源码构建的贡献者。** 通过 `./scripts/build_app.sh --release --run` 从源码安装不会经过 Homebrew Cask 的 `binary` 软链接。请执行 `./scripts/install_cli_and_skill.sh`（通过 `--help` 查看 `--dry-run`、`--only-cli`、`--only-skill`、`--bin-dir` 与 `--skill-dir` 参数）将 `tunnelbar` 链接至 `PATH` 并从本地仓库安装 `skills/tunnelbar`。
+
+### 日常对话示例
+
+安装 Skill 后，直接用自然语言提出需求即可自动触发，无需记忆 CLI 参数：
+
+- “在 TunnelBar 里连接 `AI Lab` 分组，等 `vLLM & Jupyter` 在 8000 端口就绪再继续。”
+- “排查 TunnelBar 里 `ClickHouse Edge` 为什么连接失败，告诉我占用端口的进程或最近的 SSH 错误日志。”
+- “在 TunnelBar 里新增一条名为 `Staging API` 的转发到 `bastion.staging.example`，把本地 9000 端口映射到 `127.0.0.1:9000`，保存前先给我看预览。”
+
+### 常用 CLI 命令
 
 ```sh
 tunnelbar launch --wait --json
@@ -119,7 +153,7 @@ tunnelbar delete --dry-run --json -- 'Staging API'
 tunnelbar disconnect --json -- 'vLLM & Jupyter'
 ```
 
-所有配置变更命令（`add`、`update`、`delete`，以及 `add --from-ssh '<ssh-cmd>'`）均支持 `--dry-run` 预览，并通过运行中的应用作为唯一 `ConfigStore` 写入方落盘（配置处于只读保护时自动拒绝）。CLI 绝不通过参数或环境变量接收密码，也不在响应中暴露已保存密码或私钥路径/内容（密码认证请在 TunnelBar 设置界面配置；`-R` 远程转发与任意 `ssh` 执行保持禁止）。编程 Agent 可直接加载 [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)，按标准流程静默拉起应用、读取 `linkQuality` 与脱敏 `recentStderr` 诊断日志、先预览再校验密钥认证配置变更，并在任务完成后安全清理临时隧道。
+所有配置变更命令（`add`、`update`、`delete`，以及 `add --from-ssh '<ssh-cmd>'`）均支持 `--dry-run` 预览，并通过运行中的应用作为唯一 `ConfigStore` 写入方落盘，同时强制执行 `read_only_config` 只读保护。CLI 绝不通过参数或环境变量接收密码，也不在 IPC 响应中暴露密码或私钥路径。密码认证请在 TunnelBar 设置界面配置，`-R` 远程转发与直接执行原始 `ssh` 保持禁止。
 
 ## 典型使用场景
 

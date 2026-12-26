@@ -93,7 +93,7 @@ Run `./scripts/build_app.sh --help` for all build, version, and install flags.
 - **Dual authentication without secret leaks.** Switch per tunnel between **Key Authentication** (`ssh-agent`, `~/.ssh/config`, or explicit identity file with `BatchMode=yes`) and **Password Authentication** (`NumberOfPasswordPrompts=1` + self-executable `SSH_ASKPASS` backed by `0o600` `credentials.json`, failing once on bad credentials instead of triggering `fail2ban` lockouts).
 - **Socket-level readiness & tonal recessed `stderr` diagnostics.** Confirms all listening sockets in a single Darwin `proc_pidfdinfo` pass without sending synthetic TCP probe connections, surfaces live `open failed` remote-target refusal and port-shadowing warnings, and provides a one-click hardened `/usr/bin/ssh` command preview alongside a fault-tinted 64 KiB circular `stderr` log drawer.
 - **Native Settings workspace, persistent drag-and-drop ordering, bilingual UI & update checks.** Native `.preference` toolbar (`Tunnels`, `General`, `About`) with persistent drag-and-drop reordering of tunnels (within a group, across groups, onto group headers, or in flat mode) and group headers without interrupting active SSH sessions, live restart-free switching between English (`en`), Simplified Chinese (`zh-Hans`), and Follow macOS, Launch at Login (`SMAppService`), opt-in coalesced macOS failure & recovery notifications (**Settings → General**, default `off`, 3-second burst coalescing, banner click jumps straight to the tunnel's diagnostics log), and opt-in GitHub Releases update checks with one-click Homebrew upgrade command copy.
-- **Safe CLI control & bundled Agent Skill.** Silently launch TunnelBar (`tunnelbar launch --wait --json`), inspect status and diagnostics (`tunnelbar list --json`, `tunnelbar status --diagnostics --json`), toggle tunnels or groups (`connect --wait`, `disconnect`), and manage key-auth configurations (`add`, `update`, `delete` with `--dry-run` preview) over an owner-only `0o600` Unix socket (`~/.tunnelbar/control.sock`) verified via Darwin `LOCAL_PEERCRED`, with zero Dock icon flash and a ready-to-use [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md).
+- **Safe CLI control & bundled Agent Skill.** Silently launch TunnelBar (`tunnelbar launch --wait --json`), inspect status and diagnostics (`tunnelbar list --json`, `tunnelbar status --diagnostics --json`), toggle tunnels or groups (`connect --wait`, `disconnect`), and manage key-auth configurations (`add`, `update`, `delete` with `--dry-run` preview) over an owner-only `0o600` Unix socket (`~/.tunnelbar/control.sock`) verified via Darwin `LOCAL_PEERCRED` with zero Dock icon flash. Every `TunnelBar.app` bundles a version-matched [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md) exposed offline via `tunnelbar skill install` and `tunnelbar skill show`, alongside `npx skills add` and `gh skill install`.
 
 <p align="left">
   <img src="assets/screenshots/settings.png" alt="TunnelBar Settings Tunnels workspace showing AI Lab and Homelab grouped sidebar rows, vLLM &amp; Jupyter selected with the unified Optical Mint-Cyan Conduit and Telemetry Deck, 18 ms live RTT sparkline, inline group assignment, and multi-rule :8000 and :8888 local forwarding" width="840" />
@@ -105,7 +105,41 @@ Run `./scripts/build_app.sh --help` for all build, version, and install flags.
 
 ## CLI & coding agents
 
-Homebrew installs `tunnelbar` onto your `PATH` automatically (or invoke `/Applications/TunnelBar.app/Contents/MacOS/TunnelBar` directly). For source builds, run `./scripts/install_cli_and_skill.sh` (`--help` lists `--dry-run`, `--only-cli`, `--only-skill`, `--bin-dir`, and `--skill-dir`) to link `tunnelbar` onto your `PATH` and install [`skills/tunnelbar`](skills/tunnelbar/SKILL.md) into your local Agent skill directories. Commands talk to the running TunnelBar app over `~/.tunnelbar/control.sock` (`0o600`, peer-UID checked) without flashing a Dock icon:
+Homebrew installs `tunnelbar` onto your `PATH` automatically, or you can invoke `/Applications/TunnelBar.app/Contents/MacOS/TunnelBar` directly. Live control commands talk to the running TunnelBar app over `~/.tunnelbar/control.sock` (`0o600`, verified via Darwin `LOCAL_PEERCRED`) without flashing a Dock icon. Offline `tunnelbar skill` commands read the skill bundled inside `TunnelBar.app` without starting the GUI.
+
+### Install the Agent Skill
+
+TunnelBar ships a companion Agent Skill ([`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md)) so coding agents can wake TunnelBar silently, inspect `linkQuality` and sanitized `recentStderr` diagnostics, preview key-auth config changes with `--dry-run`, and clean up temporary tunnels.
+
+**Community cross-agent installers.** Install from GitHub with no extra setup. Use `skills.sh` for Claude Code, Codex, Cursor, Antigravity, OpenCode, and other compatible agents, or use GitHub CLI's `gh skill` preview:
+
+```sh
+npx skills add willaaaaaaaaa/TunnelBar
+gh skill install willaaaaaaaaa/TunnelBar
+```
+
+**Offline from `TunnelBar.app`.** Install directly from the app bundle with no Node.js and no repository clone. Every packaged `TunnelBar.app` includes the exact version-matched `skills/tunnelbar/SKILL.md` in `Contents/Resources/skills/tunnelbar/`:
+
+```sh
+tunnelbar skill install
+tunnelbar skill install --dry-run
+tunnelbar skill install --skill-dir ~/.claude/skills
+tunnelbar skill show
+```
+
+`tunnelbar skill install` auto-detects local Agent skill directories among `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, and `~/.gemini/config/skills` and installs a clean regular-file copy. Pass `--skill-dir <dir>` to target a specific directory, `--dry-run` to preview changes, or `--json` for structured output. `tunnelbar skill show` prints the bundled `SKILL.md` Markdown verbatim and accepts `--json`. Add a short rule in a repository `AGENTS.md` telling agents to run `tunnelbar skill show` before calling `tunnelbar` when you prefer not to install global skill files.
+
+**Source-build contributors.** Building and installing from source with `./scripts/build_app.sh --release --run` bypasses Homebrew Cask's `binary` symlink. Run `./scripts/install_cli_and_skill.sh` (`--help` lists `--dry-run`, `--only-cli`, `--only-skill`, `--bin-dir`, and `--skill-dir`) to link `tunnelbar` onto your `PATH` and install `skills/tunnelbar` from your checkout.
+
+### Day-to-day agent prompts
+
+Once the skill is installed, ask your agent in plain language without memorizing CLI flags:
+
+- "Connect the `AI Lab` group in TunnelBar and wait until `vLLM & Jupyter` is listening on port 8000."
+- "Diagnose why `ClickHouse Edge` failed in TunnelBar and tell me which process holds the port or what SSH logged."
+- "Add a `Staging API` forward in TunnelBar to `bastion.staging.example` from local port 9000 to `127.0.0.1:9000`, and show a preview before saving."
+
+### CLI commands
 
 ```sh
 tunnelbar launch --wait --json
@@ -119,7 +153,7 @@ tunnelbar delete --dry-run --json -- 'Staging API'
 tunnelbar disconnect --json -- 'vLLM & Jupyter'
 ```
 
-Every config mutation (`add`, `update`, `delete`, plus `add --from-ssh '<ssh-cmd>'`) supports `--dry-run` preview and routes through the running app as the single `ConfigStore` writer while enforcing `read_only_config` protection. Passwords are never accepted via CLI arguments or environment variables and are never exposed in IPC responses (configure password auth in TunnelBar Settings UI; `-R` remote forwarding and raw `ssh` execution remain forbidden). Coding agents can load [`skills/tunnelbar/SKILL.md`](skills/tunnelbar/SKILL.md) to wake TunnelBar silently, inspect `linkQuality` and sanitized `recentStderr` diagnostics, preview and verify key-auth config changes, and clean up temporary tunnels safely.
+Every config mutation (`add`, `update`, `delete`, plus `add --from-ssh '<ssh-cmd>'`) supports `--dry-run` preview and routes through the running app as the single `ConfigStore` writer while enforcing `read_only_config` protection. Passwords are never accepted via CLI arguments or environment variables and are never exposed in IPC responses. Configure password auth in TunnelBar Settings UI. Remote `-R` forwarding and raw `ssh` execution remain forbidden.
 
 ## Common scenarios
 
