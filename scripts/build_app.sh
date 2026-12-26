@@ -3,8 +3,8 @@ set -euo pipefail
 
 APP_NAME="TunnelBar"
 BUNDLE_ID="io.github.willaaaaaaaaa.TunnelBar"
-APP_VERSION="1.0.0"
-APP_BUILD="1"
+APP_VERSION="1.1.0"
+APP_BUILD="2"
 MIN_MACOS="14.0"
 SIGN_IDENTITY="-"
 
@@ -23,8 +23,8 @@ Options:
   --universal           Build a release Universal binary (arm64 + x86_64) and verify both slices.
   --install             Atomically install into /Applications/TunnelBar.app (with rollback on failure).
   --run                 Install into /Applications/TunnelBar.app and launch it.
-  --version <X.Y.Z>     Override CFBundleShortVersionString (default: 1.0.0).
-  --build-number <N>    Override CFBundleVersion (default: 1).
+  --version <X.Y.Z>     Override CFBundleShortVersionString (default: 1.1.0).
+  --build-number <N>    Override CFBundleVersion (default: 2).
   --sign-identity <id>  Code-signing identity (default: "-" for ad hoc; non-"-" enables hardened runtime and timestamp).
   -h, --help            Show this help message and exit.
 EOF

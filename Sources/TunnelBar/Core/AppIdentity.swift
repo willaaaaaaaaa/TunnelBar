@@ -15,8 +15,8 @@ enum AppIdentity: Sendable {
     static var appVersionString: String {
         guard Bundle.main.bundleIdentifier == bundleIdentifier,
               let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        else { return "1.0.0" }
+        else { return "1.1.0" }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "1.0.0" : trimmed
+        return trimmed.isEmpty ? "1.1.0" : trimmed
     }
 }

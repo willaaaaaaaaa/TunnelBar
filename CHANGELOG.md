@@ -4,6 +4,8 @@ All notable changes to TunnelBar are documented here. This project follows Seman
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-26
+
 ### Added
 
 - Optional `--sign-identity <id>` flag in `scripts/build_app.sh` (defaults to `-` for ad hoc signing; non-`-` values sign nested `TunnelBar_TunnelBar.bundle` and `TunnelBar.app` with `--options runtime --timestamp` for future Apple notarization).
@@ -48,5 +50,6 @@ All notable changes to TunnelBar are documented here. This project follows Seman
 - Opt-in GitHub Releases version checking (`UpdateChecker` and `AboutPane`, `GlobalConfig.autoCheckForUpdates` default `false`) with validated `github.com/willaaaaaaaaa/TunnelBar/` URLs, release notes summary, and one-click Homebrew upgrade command copy.
 - Universal (`arm64` + `x86_64`) ad hoc signed `.app` packaging (`scripts/build_app.sh`), app icon generator (`scripts/generate_icon.swift`), sanitized screenshot capture (`scripts/capture_screenshots.sh`), Homebrew Cask template renderer (`scripts/render_homebrew_cask.sh`), offline XCTest coverage (77 tests across 10 suites), and GitHub Actions CI and Release workflows.
 
-[Unreleased]: https://github.com/willaaaaaaaaa/TunnelBar/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/willaaaaaaaaa/TunnelBar/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/willaaaaaaaaa/TunnelBar/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/willaaaaaaaaa/TunnelBar/releases/tag/v1.0.0

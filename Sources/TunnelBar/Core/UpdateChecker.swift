@@ -221,9 +221,9 @@ final class UpdateChecker {
     }
 
     private nonisolated static func resolveAppBundleVersionInfo() -> (version: String, build: String) {
-        guard Bundle.main.bundleIdentifier == AppIdentity.bundleIdentifier else { return ("1.0.0", "1") }
-        let version = nonEmpty(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0"
-        let build = nonEmpty(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+        guard Bundle.main.bundleIdentifier == AppIdentity.bundleIdentifier else { return ("1.1.0", "2") }
+        let version = nonEmpty(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.0"
+        let build = nonEmpty(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "2"
         return (version, build)
     }
 
