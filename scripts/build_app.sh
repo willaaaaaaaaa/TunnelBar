@@ -157,6 +157,30 @@ for required_lang in "en" "zh-Hans"; do
     fi
 done
 
+SKILL_SRC_DIR="$PROJECT_DIR/skills/tunnelbar"
+SKILL_DEST_DIR="$RESOURCES_DIR/skills/tunnelbar"
+SKILL_MD_SRC="$SKILL_SRC_DIR/SKILL.md"
+SKILL_EVALS_SRC="$SKILL_SRC_DIR/evals/trigger_cases.json"
+
+if [[ ! -f "$SKILL_MD_SRC" || -L "$SKILL_MD_SRC" || ! -s "$SKILL_MD_SRC" ]]; then
+    echo "ERROR: Missing, symlinked, or empty canonical skill file: $SKILL_MD_SRC" >&2
+    exit 1
+fi
+
+rm -rf "$SKILL_DEST_DIR"
+mkdir -p "$SKILL_DEST_DIR"
+install -m 0644 "$SKILL_MD_SRC" "$SKILL_DEST_DIR/SKILL.md"
+
+if [[ -f "$SKILL_EVALS_SRC" && ! -L "$SKILL_EVALS_SRC" ]]; then
+    mkdir -p "$SKILL_DEST_DIR/evals"
+    install -m 0644 "$SKILL_EVALS_SRC" "$SKILL_DEST_DIR/evals/trigger_cases.json"
+fi
+
+if [[ ! -f "$SKILL_DEST_DIR/SKILL.md" || -L "$SKILL_DEST_DIR/SKILL.md" || ! -s "$SKILL_DEST_DIR/SKILL.md" ]]; then
+    echo "ERROR: Missing or empty bundled skill file: $SKILL_DEST_DIR/SKILL.md" >&2
+    exit 1
+fi
+
 ICONSET="$ICON_DIR/AppIcon.iconset"
 mkdir -p "$ICONSET"
 for size in 16 32 128 256 512; do

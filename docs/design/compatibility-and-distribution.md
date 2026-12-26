@@ -70,6 +70,8 @@ shasum -a 256 -c TunnelBar-<version>-universal-macos.zip.sha256
 
 Because TunnelBar distributes a macOS `.app` bundle rather than a standalone CLI binary, Homebrew installs it as a **Cask** (`brew install --cask ...`), not a Formula. The rendered Cask also declares `binary "#{appdir}/TunnelBar.app/Contents/MacOS/TunnelBar", target: "tunnelbar"` so installing via Homebrew exposes the `tunnelbar` CLI on `PATH` automatically without adding a separate Formula or Dock icon flash.
 
+`scripts/build_app.sh` bundles the canonical `skills/tunnelbar/SKILL.md` (and `skills/tunnelbar/evals/trigger_cases.json`) into `TunnelBar.app/Contents/Resources/skills/tunnelbar/` so every Homebrew Cask and GitHub Release ZIP ships an offline, version-matched copy of the Agent Skill. Users can install the companion skill either via community cross-agent installers (`npx skills add willaaaaaaaaa/TunnelBar` or `gh skill install willaaaaaaaaa/TunnelBar`) or offline directly from the installed app with `tunnelbar skill install` (plus `tunnelbar skill show` to emit the bundled `SKILL.md` verbatim).
+
 For source builds installed via `./scripts/build_app.sh --release --run`, run `./scripts/install_cli_and_skill.sh` (`--help` lists `--only-cli`, `--only-skill`, `--bin-dir`, `--skill-dir`, and `--dry-run`) to atomically link `tunnelbar` onto `PATH` (`/opt/homebrew/bin` when writable, falling back to `~/.local/bin`) and install clean regular-file copies of `skills/tunnelbar` into detected local Agent skill directories (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills`).
 
 ### Artifact hosting

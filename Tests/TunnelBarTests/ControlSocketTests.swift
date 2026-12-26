@@ -1728,4 +1728,597 @@ final class ControlSocketTests: XCTestCase {
         let selectedWhenEmpty = await MainActor.run { workspace.selectedTunnelID }
         XCTAssertNil(selectedWhenEmpty)
     }
+
+    func testSkillCLIArgumentParsingAndHelpOutput() throws {
+        // Main help includes skill subcommands
+        let mainHelp = ControlCLI.execute(arguments: ["tunnelbar", "--help"])
+        XCTAssertEqual(mainHelp?.exitCode, 0)
+        XCTAssertTrue(mainHelp?.stdout.contains("tunnelbar skill show [--json]") == true)
+        XCTAssertTrue(mainHelp?.stdout.contains("tunnelbar skill install [--skill-dir <dir>]... [--dry-run] [--json]") == true)
+
+        // Skill help variants
+        for helpArgs in [
+            ["tunnelbar", "skill"],
+            ["tunnelbar", "skill", "--help"],
+            ["tunnelbar", "skill", "-h"],
+            ["tunnelbar", "skill", "help"],
+            ["tunnelbar", "skill", "show", "--help"],
+            ["tunnelbar", "skill", "install", "-h"],
+        ] {
+            XCTAssertEqual(ControlCLI.parse(arguments: helpArgs), .success(.skillHelp), "Expected skillHelp for \(helpArgs)")
+            let out = ControlCLI.execute(arguments: helpArgs)
+            XCTAssertEqual(out?.exitCode, 0)
+            XCTAssertEqual(out?.stderr, "")
+            XCTAssertTrue(out?.stdout.contains("tunnelbar skill show [--json]") == true)
+            XCTAssertTrue(out?.stdout.contains("tunnelbar skill install [--skill-dir <dir>]... [--dry-run] [--json]") == true)
+        }
+
+        // Valid skill show & install parses
+        XCTAssertEqual(
+            ControlCLI.parse(arguments: ["tunnelbar", "skill", "show"]),
+            .success(.skillShow(jsonOutput: false))
+        )
+        XCTAssertEqual(
+            ControlCLI.parse(arguments: ["tunnelbar", "skill", "show", "--json"]),
+            .success(.skillShow(jsonOutput: true))
+        )
+        XCTAssertEqual(
+            ControlCLI.parse(arguments: ["tunnelbar", "skill", "install"]),
+            .success(.skillInstall(skillDirs: [], dryRun: false, jsonOutput: false))
+        )
+        XCTAssertEqual(
+            ControlCLI.parse(arguments: [
+                "tunnelbar", "skill", "install",
+                "--skill-dir", "/tmp/skills-a",
+                "--skill-dir=/tmp/skills-b",
+                "--dry-run",
+                "--json",
+            ]),
+            .success(.skillInstall(
+                skillDirs: ["/tmp/skills-a", "/tmp/skills-b"],
+                dryRun: true,
+                jsonOutput: true
+            ))
+        )
+
+        // Unknown subcommands, flags, and missing/empty values exit 2
+        let invalidCases: [[String]] = [
+            ["tunnelbar", "skill", "bogus"],
+            ["tunnelbar", "skill", "--unknown"],
+            ["tunnelbar", "skill", "show", "--dry-run"],
+            ["tunnelbar", "skill", "show", "extra"],
+            ["tunnelbar", "skill", "install", "--unknown"],
+            ["tunnelbar", "skill", "install", "extra"],
+            ["tunnelbar", "skill", "install", "--skill-dir"],
+            ["tunnelbar", "skill", "install", "--skill-dir", ""],
+            ["tunnelbar", "skill", "install", "--skill-dir", "   "],
+            ["tunnelbar", "skill", "install", "--skill-dir="],
+        ]
+        for args in invalidCases {
+            let out = ControlCLI.execute(arguments: args)
+            XCTAssertEqual(out?.exitCode, 2, "Expected exit code 2 for \(args)")
+            XCTAssertEqual(out?.stdout, "")
+            XCTAssertTrue(out?.stderr.hasPrefix("Error: ") == true)
+        }
+
+        let jsonInvalid = ControlCLI.execute(arguments: ["tunnelbar", "skill", "bogus", "--json"])
+        XCTAssertEqual(jsonInvalid?.exitCode, 2)
+        XCTAssertEqual(jsonInvalid?.stderr, "")
+        let decodedErr = try ControlSocketCodec.decode(
+            ControlResponse.self,
+            from: Data(try XCTUnwrap(jsonInvalid?.stdout).utf8)
+        )
+        XCTAssertFalse(decodedErr.ok)
+        XCTAssertEqual(decodedErr.error, .invalidRequest)
+    }
+
+    func testSkillShowHumanJSONVersionParsingAndMissingBundle() throws {
+        // YAML frontmatter version parsing edge cases
+        XCTAssertEqual(
+            ControlSkillManager.parseVersion(fromSkillMarkdown: "---\nname: tunnelbar\nversion: 2.0.0\n---\n# Body\n"),
+            "2.0.0"
+        )
+        XCTAssertEqual(
+            ControlSkillManager.parseVersion(fromSkillMarkdown: "\u{FEFF}---\r\nversion: \"2.1.0\"\r\n---\r\nBody"),
+            "2.1.0"
+        )
+        XCTAssertEqual(
+            ControlSkillManager.parseVersion(fromSkillMarkdown: "---\nmetadata:\n  version: 9.9.9\nversion: '2.2.0'\n---\nversion: 3.0.0\n"),
+            "2.2.0"
+        )
+        XCTAssertNil(ControlSkillManager.parseVersion(fromSkillMarkdown: "---\nmetadata:\n  version: 9.9.9\n---\nversion: 3.0.0\n"))
+        XCTAssertNil(ControlSkillManager.parseVersion(fromSkillMarkdown: "---\nversion: \"\"\n---\n"))
+        XCTAssertNil(ControlSkillManager.parseVersion(fromSkillMarkdown: "---\nversion: 2.0.0\n"))
+        XCTAssertNil(ControlSkillManager.parseVersion(fromSkillMarkdown: "# No frontmatter\nversion: 2.0.0\n"))
+
+        let dir = try makeShortTempDirectory()
+        let missingSocket = dir.appendingPathComponent("does-not-exist.sock", isDirectory: false)
+        let skillDir = dir.appendingPathComponent("bundled-skill", isDirectory: true)
+        try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
+
+        let markdown = """
+        ---
+        name: tunnelbar
+        description: Test bundled skill.
+        version: 2.0.0
+        ---
+
+        # TunnelBar CLI control
+        """
+        try Data(markdown.utf8).write(to: skillDir.appendingPathComponent("SKILL.md", isDirectory: false))
+
+        // Human output emits raw SKILL.md verbatim with trailing newline, completely offline
+        let humanOut = ControlCLI.execute(
+            arguments: ["tunnelbar", "skill", "show"],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { skillDir }
+        )
+        XCTAssertEqual(humanOut?.exitCode, 0)
+        XCTAssertEqual(humanOut?.stderr, "")
+        XCTAssertEqual(humanOut?.stdout, markdown + "\n")
+
+        // JSON output is single-line deterministic JSON decoding into ControlSkillShowResult
+        let jsonOut = ControlCLI.execute(
+            arguments: ["tunnelbar", "skill", "show", "--json"],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { skillDir }
+        )
+        XCTAssertEqual(jsonOut?.exitCode, 0)
+        XCTAssertEqual(jsonOut?.stderr, "")
+        let rawJSON = try XCTUnwrap(jsonOut?.stdout)
+        XCTAssertTrue(rawJSON.hasSuffix("\n"))
+        XCTAssertFalse(rawJSON.dropLast().contains("\n"))
+        let decodedShow = try ControlSocketCodec.decode(ControlSkillShowResult.self, from: Data(rawJSON.utf8))
+        XCTAssertEqual(decodedShow.ok, true)
+        XCTAssertEqual(decodedShow.skill, "tunnelbar")
+        XCTAssertEqual(decodedShow.version, "2.0.0")
+        XCTAssertEqual(decodedShow.source, skillDir.resolvingSymlinksInPath().standardizedFileURL.path)
+        XCTAssertEqual(decodedShow.content, markdown)
+
+        // Missing bundled skill -> exit 2 in both human and JSON modes
+        let missingHuman = ControlCLI.execute(
+            arguments: ["tunnelbar", "skill", "show"],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { nil }
+        )
+        XCTAssertEqual(missingHuman?.exitCode, 2)
+        XCTAssertEqual(missingHuman?.stdout, "")
+        XCTAssertTrue(missingHuman?.stderr.hasPrefix("Error: ") == true)
+
+        let missingJSON = ControlCLI.execute(
+            arguments: ["tunnelbar", "skill", "show", "--json"],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { nil }
+        )
+        XCTAssertEqual(missingJSON?.exitCode, 2)
+        XCTAssertEqual(missingJSON?.stderr, "")
+        let decodedMissing = try ControlSocketCodec.decode(
+            ControlResponse.self,
+            from: Data(try XCTUnwrap(missingJSON?.stdout).utf8)
+        )
+        XCTAssertFalse(decodedMissing.ok)
+        XCTAssertEqual(decodedMissing.error, .invalidRequest)
+
+        // Symlinked SKILL.md is rejected with exit 1
+        let symlinkSkillDir = dir.appendingPathComponent("symlink-skill", isDirectory: true)
+        try FileManager.default.createDirectory(at: symlinkSkillDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: symlinkSkillDir.appendingPathComponent("SKILL.md", isDirectory: false),
+            withDestinationURL: skillDir.appendingPathComponent("SKILL.md", isDirectory: false)
+        )
+        let symlinkShow = ControlCLI.execute(
+            arguments: ["tunnelbar", "skill", "show"],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { symlinkSkillDir }
+        )
+        XCTAssertEqual(symlinkShow?.exitCode, 1)
+        XCTAssertTrue(symlinkShow?.stderr.hasPrefix("Error: ") == true)
+    }
+
+    func testSkillInstallDryRunLiveFilteringIdempotencyDeduplicationRollbackAndSelfOverwriteGuards() throws {
+        let fm = FileManager.default
+        let dir = try makeShortTempDirectory()
+        let missingSocket = dir.appendingPathComponent("missing.sock", isDirectory: false)
+
+        // Build source skill directory with valid files + excluded junk + symlinks
+        let sourceParent = dir.appendingPathComponent("source-parent", isDirectory: true)
+        let sourceSkill = sourceParent.appendingPathComponent("tunnelbar", isDirectory: true)
+        let sourceEvals = sourceSkill.appendingPathComponent("evals", isDirectory: true)
+        let sourcePycache = sourceSkill.appendingPathComponent("__pycache__", isDirectory: true)
+        let sourceOnlyJunk = sourceSkill.appendingPathComponent("only-junk", isDirectory: true)
+        let outsideDir = dir.appendingPathComponent("outside-secret", isDirectory: true)
+
+        for folder in [sourceEvals, sourcePycache, sourceOnlyJunk, outsideDir] {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+
+        let skillMarkdown = "---\nname: tunnelbar\nversion: 2.0.0\n---\n\n# TunnelBar Skill\n"
+        let triggerJSON = "{\"cases\":[{\"prompt\":\"list tunnels\"}]}\n"
+        try Data(skillMarkdown.utf8).write(to: sourceSkill.appendingPathComponent("SKILL.md"))
+        try Data(triggerJSON.utf8).write(to: sourceEvals.appendingPathComponent("trigger_cases.json"))
+        try Data("junk".utf8).write(to: sourceSkill.appendingPathComponent(".DS_Store"))
+        try Data("junk".utf8).write(to: sourceEvals.appendingPathComponent(".DS_Store"))
+        try Data("bytecode".utf8).write(to: sourceEvals.appendingPathComponent("helper.pyc"))
+        try Data("bytecode".utf8).write(to: sourcePycache.appendingPathComponent("mod.pyc"))
+        try Data("ignored".utf8).write(to: sourcePycache.appendingPathComponent("readme.txt"))
+        try Data("junk".utf8).write(to: sourceOnlyJunk.appendingPathComponent(".DS_Store"))
+        try Data("secret".utf8).write(to: outsideDir.appendingPathComponent("secret.txt"))
+        try fm.createSymbolicLink(
+            at: sourceSkill.appendingPathComponent("link.md"),
+            withDestinationURL: sourceSkill.appendingPathComponent("SKILL.md")
+        )
+        try fm.createSymbolicLink(
+            at: sourceEvals.appendingPathComponent("outside-link"),
+            withDestinationURL: outsideDir
+        )
+
+        // 1. Default skill parent directory detection against disposable fake home
+        let fakeHome = dir.appendingPathComponent("fake-home", isDirectory: true)
+        try fm.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            ControlSkillManager.defaultSkillParentDirectories(homeDirectory: fakeHome),
+            [fakeHome.appendingPathComponent(".agents/skills", isDirectory: true)]
+        )
+        let fakeClaude = fakeHome.appendingPathComponent(".claude/skills", isDirectory: true)
+        let fakeGemini = fakeHome.appendingPathComponent(".gemini/config/skills", isDirectory: true)
+        let fakeCodexFile = fakeHome.appendingPathComponent(".codex/skills", isDirectory: false)
+        try fm.createDirectory(at: fakeClaude, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeGemini, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeHome.appendingPathComponent(".codex", isDirectory: true), withIntermediateDirectories: true)
+        try Data("not-a-dir".utf8).write(to: fakeCodexFile)
+        XCTAssertEqual(
+            ControlSkillManager.defaultSkillParentDirectories(homeDirectory: fakeHome),
+            [fakeClaude, fakeGemini]
+        )
+
+        // 2. --dry-run creates zero files/dirs and emits expected human & JSON output
+        let dryParent = dir.appendingPathComponent("nonexistent/agent-skills", isDirectory: true)
+        let expectedDryPath = dir.resolvingSymlinksInPath()
+            .appendingPathComponent("nonexistent/agent-skills/tunnelbar", isDirectory: false).path
+
+        let dryHuman = ControlCLI.execute(
+            arguments: ["tunnelbar", "skill", "install", "--skill-dir", dryParent.path, "--dry-run"],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { sourceSkill }
+        )
+        XCTAssertEqual(dryHuman?.exitCode, 0)
+        XCTAssertEqual(dryHuman?.stderr, "")
+        XCTAssertEqual(
+            dryHuman?.stdout,
+            "[dry-run] Would install skill 'tunnelbar' (v2.0.0) to:\n  \(expectedDryPath)\n"
+        )
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("nonexistent").path))
+
+        let dryJSON = ControlCLI.execute(
+            arguments: ["tunnelbar", "skill", "install", "--skill-dir=\(dryParent.path)", "--dry-run", "--json"],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { sourceSkill }
+        )
+        XCTAssertEqual(dryJSON?.exitCode, 0)
+        let decodedDry = try ControlSocketCodec.decode(
+            ControlSkillInstallResult.self,
+            from: Data(try XCTUnwrap(dryJSON?.stdout).utf8)
+        )
+        XCTAssertTrue(decodedDry.ok)
+        XCTAssertEqual(decodedDry.skill, "tunnelbar")
+        XCTAssertEqual(decodedDry.version, "2.0.0")
+        XCTAssertTrue(decodedDry.dryRun)
+        XCTAssertEqual(decodedDry.installedPaths, [expectedDryPath])
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("nonexistent").path))
+
+        // 3. Live install copies regular files only, skips junk/symlinks, and deduplicates symlink-equivalent targets
+        let targetA = dir.appendingPathComponent("target-a", isDirectory: true)
+        let targetB = dir.appendingPathComponent("target-b", isDirectory: true)
+        let targetASymlink = dir.appendingPathComponent("target-a-alias", isDirectory: true)
+        try fm.createDirectory(at: targetA, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: targetASymlink, withDestinationURL: targetA)
+
+        let liveOut = ControlCLI.execute(
+            arguments: [
+                "tunnelbar", "skill", "install",
+                "--skill-dir", targetA.path,
+                "--skill-dir=\(targetASymlink.path)",
+                "--skill-dir", targetB.path,
+            ],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { sourceSkill }
+        )
+        XCTAssertEqual(liveOut?.exitCode, 0)
+        XCTAssertEqual(liveOut?.stderr, "")
+        let canonicalTargetADest = targetA.resolvingSymlinksInPath().appendingPathComponent("tunnelbar").path
+        let canonicalTargetBDest = targetB.resolvingSymlinksInPath().appendingPathComponent("tunnelbar").path
+        XCTAssertEqual(
+            liveOut?.stdout,
+            "Installed skill 'tunnelbar' (v2.0.0):\n  \(canonicalTargetADest)\n  \(canonicalTargetBDest)\n"
+        )
+
+        for destRootPath in [canonicalTargetADest, canonicalTargetBDest] {
+            let destRoot = URL(fileURLWithPath: destRootPath, isDirectory: true)
+            let copiedSkill = destRoot.appendingPathComponent("SKILL.md")
+            let copiedEvals = destRoot.appendingPathComponent("evals/trigger_cases.json")
+
+            var skillStat = stat()
+            XCTAssertEqual(Darwin.lstat(copiedSkill.path, &skillStat), 0)
+            XCTAssertEqual(skillStat.st_mode & S_IFMT, S_IFREG)
+            XCTAssertEqual(try String(contentsOf: copiedSkill, encoding: .utf8), skillMarkdown)
+
+            var evalsStat = stat()
+            XCTAssertEqual(Darwin.lstat(copiedEvals.path, &evalsStat), 0)
+            XCTAssertEqual(evalsStat.st_mode & S_IFMT, S_IFREG)
+            XCTAssertEqual(try String(contentsOf: copiedEvals, encoding: .utf8), triggerJSON)
+
+            // Excluded files, directories, and symlinks must not be copied
+            XCTAssertFalse(fm.fileExists(atPath: destRoot.appendingPathComponent(".DS_Store").path))
+            XCTAssertFalse(fm.fileExists(atPath: destRoot.appendingPathComponent("evals/.DS_Store").path))
+            XCTAssertFalse(fm.fileExists(atPath: destRoot.appendingPathComponent("evals/helper.pyc").path))
+            XCTAssertFalse(fm.fileExists(atPath: destRoot.appendingPathComponent("__pycache__").path))
+            XCTAssertFalse(fm.fileExists(atPath: destRoot.appendingPathComponent("only-junk").path))
+
+            var linkStat = stat()
+            XCTAssertNotEqual(Darwin.lstat(destRoot.appendingPathComponent("link.md").path, &linkStat), 0)
+            XCTAssertNotEqual(Darwin.lstat(destRoot.appendingPathComponent("evals/outside-link").path, &linkStat), 0)
+        }
+
+        // Zero leftover .tunnelbar-skill-stage-* directories
+        for parent in [targetA, targetB] {
+            let entries = try fm.contentsOfDirectory(atPath: parent.path)
+            XCTAssertFalse(entries.contains { $0.hasPrefix(".tunnelbar-skill-stage-") })
+        }
+
+        // 4. Idempotent rerun removes stale files, replaces dangling symlinks cleanly, and leaves no stage dirs
+        let staleFile = targetA.appendingPathComponent("tunnelbar/obsolete.txt")
+        try Data("stale".utf8).write(to: staleFile)
+        try fm.removeItem(at: targetB.appendingPathComponent("tunnelbar"))
+        try fm.createSymbolicLink(
+            at: targetB.appendingPathComponent("tunnelbar"),
+            withDestinationURL: dir.appendingPathComponent("dangling-target")
+        )
+
+        let rerunJSON = ControlCLI.execute(
+            arguments: [
+                "tunnelbar", "skill", "install",
+                "--skill-dir", targetA.path,
+                "--skill-dir", targetB.path,
+                "--json",
+            ],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { sourceSkill }
+        )
+        XCTAssertEqual(rerunJSON?.exitCode, 0)
+        let decodedRerun = try ControlSocketCodec.decode(
+            ControlSkillInstallResult.self,
+            from: Data(try XCTUnwrap(rerunJSON?.stdout).utf8)
+        )
+        XCTAssertFalse(decodedRerun.dryRun)
+        XCTAssertEqual(decodedRerun.installedPaths, [canonicalTargetADest, canonicalTargetBDest])
+        XCTAssertFalse(fm.fileExists(atPath: staleFile.path))
+        var replacedStat = stat()
+        XCTAssertEqual(Darwin.lstat(canonicalTargetBDest, &replacedStat), 0)
+        XCTAssertEqual(replacedStat.st_mode & S_IFMT, S_IFDIR)
+        for parent in [targetA, targetB] {
+            let entries = try fm.contentsOfDirectory(atPath: parent.path)
+            XCTAssertFalse(entries.contains { $0.hasPrefix(".tunnelbar-skill-stage-") })
+        }
+
+        // 5. Rollback restores previous skill directory intact if atomic swap fails
+        let rollbackParent = dir.appendingPathComponent("rollback-target", isDirectory: true)
+        let rollbackDest = rollbackParent.appendingPathComponent("tunnelbar", isDirectory: true)
+        try fm.createDirectory(at: rollbackDest, withIntermediateDirectories: true)
+        let previousContent = "previous-installed-skill-content"
+        try Data(previousContent.utf8).write(to: rollbackDest.appendingPathComponent("SKILL.md"))
+
+        XCTAssertThrowsError(
+            try ControlSkillManager.installSkill(
+                from: sourceSkill,
+                into: [rollbackParent],
+                dryRun: false,
+                renameStagedIntoDestination: { _, _ in EACCES }
+            )
+        ) { error in
+            guard case .ioFailed = error as? ControlSkillError else {
+                return XCTFail("Expected .ioFailed, got \(error)")
+            }
+        }
+        XCTAssertEqual(
+            try String(contentsOf: rollbackDest.appendingPathComponent("SKILL.md"), encoding: .utf8),
+            previousContent
+        )
+        let rollbackEntries = try fm.contentsOfDirectory(atPath: rollbackParent.path)
+        XCTAssertFalse(rollbackEntries.contains { $0.hasPrefix(".tunnelbar-skill-stage-") })
+
+        // 6. Invalid target directories (regular file, non-directory ancestor, broken symlink) -> exit 1
+        let regularFile = dir.appendingPathComponent("not-a-dir", isDirectory: false)
+        try Data("hello".utf8).write(to: regularFile)
+        let brokenParentLink = dir.appendingPathComponent("broken-parent-link", isDirectory: true)
+        try fm.createSymbolicLink(at: brokenParentLink, withDestinationURL: dir.appendingPathComponent("no-such-dir"))
+
+        let invalidFileOut = ControlCLI.execute(
+            arguments: ["tunnelbar", "skill", "install", "--skill-dir", regularFile.path, "--json"],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { sourceSkill }
+        )
+        XCTAssertEqual(invalidFileOut?.exitCode, 1)
+        let decodedInvalidFile = try ControlSocketCodec.decode(
+            ControlResponse.self,
+            from: Data(try XCTUnwrap(invalidFileOut?.stdout).utf8)
+        )
+        XCTAssertEqual(decodedInvalidFile.error, .invalidRequest)
+
+        for badParent in [
+            regularFile,
+            regularFile.appendingPathComponent("nested", isDirectory: true),
+            brokenParentLink,
+        ] {
+            XCTAssertThrowsError(
+                try ControlSkillManager.installSkill(from: sourceSkill, into: [badParent], dryRun: false)
+            ) { error in
+                guard case .invalidTargetDirectory = error as? ControlSkillError else {
+                    return XCTFail("Expected .invalidTargetDirectory for \(badParent.path), got \(error)")
+                }
+            }
+        }
+
+        // 7. Self-overwrite protection (direct, inside source, and symlinked aliases) -> exit 1
+        let symlinkToSourceParent = dir.appendingPathComponent("alias-source-parent", isDirectory: true)
+        let symlinkToSourceSkill = dir.appendingPathComponent("alias-source-skill", isDirectory: true)
+        let targetWithSourceSymlinkChild = dir.appendingPathComponent("target-child-points-to-source", isDirectory: true)
+        try fm.createSymbolicLink(at: symlinkToSourceParent, withDestinationURL: sourceParent)
+        try fm.createSymbolicLink(at: symlinkToSourceSkill, withDestinationURL: sourceSkill)
+        try fm.createDirectory(at: targetWithSourceSymlinkChild, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(
+            at: targetWithSourceSymlinkChild.appendingPathComponent("tunnelbar"),
+            withDestinationURL: sourceSkill
+        )
+
+        let forbiddenTargets: [URL] = [
+            sourceParent,
+            symlinkToSourceParent,
+            sourceSkill,
+            symlinkToSourceSkill,
+            sourceEvals,
+            sourceSkill.appendingPathComponent("new-nested/sub", isDirectory: true),
+            symlinkToSourceSkill.appendingPathComponent("new-nested/sub", isDirectory: true),
+            targetWithSourceSymlinkChild,
+        ]
+        for forbidden in forbiddenTargets {
+            XCTAssertThrowsError(
+                try ControlSkillManager.installSkill(from: sourceSkill, into: [forbidden], dryRun: false),
+                "Expected self-overwrite rejection for \(forbidden.path)"
+            ) { error in
+                guard case .selfOverwriteForbidden = error as? ControlSkillError else {
+                    return XCTFail("Expected .selfOverwriteForbidden for \(forbidden.path), got \(error)")
+                }
+            }
+
+            let cliForbidden = ControlCLI.execute(
+                arguments: ["tunnelbar", "skill", "install", "--skill-dir", forbidden.path, "--json"],
+                socketURL: missingSocket,
+                skillDirectoryProvider: { sourceSkill }
+            )
+            XCTAssertEqual(cliForbidden?.exitCode, 1, "Expected exit 1 for forbidden target \(forbidden.path)")
+        }
+
+        // Source SKILL.md remains intact after all rejected attempts
+        XCTAssertEqual(try String(contentsOf: sourceSkill.appendingPathComponent("SKILL.md"), encoding: .utf8), skillMarkdown)
+
+        // 8. Default dirs provider integration when --skill-dir is omitted
+        let defaultInstallTarget = dir.appendingPathComponent("default-target", isDirectory: true)
+        let defaultInstallOut = ControlCLI.execute(
+            arguments: ["tunnelbar", "skill", "install", "--json"],
+            socketURL: missingSocket,
+            skillDirectoryProvider: { sourceSkill },
+            defaultSkillDirsProvider: { [defaultInstallTarget] }
+        )
+        XCTAssertEqual(defaultInstallOut?.exitCode, 0)
+        XCTAssertTrue(fm.fileExists(atPath: defaultInstallTarget.appendingPathComponent("tunnelbar/SKILL.md").path))
+    }
+
+    func testLocateBundledSkillDirectoryResolutionOrderAndSymlinkedExecutable() throws {
+        let fm = FileManager.default
+        let dir = try makeShortTempDirectory()
+
+        func writeSkill(at skillDir: URL, marker: String) throws {
+            try fm.createDirectory(at: skillDir, withIntermediateDirectories: true)
+            let content = "---\nname: tunnelbar\nversion: 2.0.0\n---\n\(marker)\n"
+            try Data(content.utf8).write(to: skillDir.appendingPathComponent("SKILL.md"))
+        }
+
+        // 1. Enclosing .app bundle resolved through symlinked executable (e.g. /opt/homebrew/bin/tunnelbar)
+        let appBundle = dir.appendingPathComponent("Apps/TunnelBar.app", isDirectory: true)
+        let appExec = appBundle.appendingPathComponent("Contents/MacOS/TunnelBar", isDirectory: false)
+        let appSkill = appBundle.appendingPathComponent("Contents/Resources/skills/tunnelbar", isDirectory: true)
+        try fm.createDirectory(at: appExec.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: appExec)
+        try writeSkill(at: appSkill, marker: "from-enclosing-app")
+
+        let binDir = dir.appendingPathComponent("homebrew/bin", isDirectory: true)
+        try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let symlinkedCLI = binDir.appendingPathComponent("tunnelbar", isDirectory: false)
+        try fm.createSymbolicLink(at: symlinkedCLI, withDestinationURL: appExec)
+
+        // Create competing candidates for priorities 2, 3, and 4
+        let resourceRoot = dir.appendingPathComponent("main-res", isDirectory: true)
+        let resourceSkill = resourceRoot.appendingPathComponent("skills/tunnelbar", isDirectory: true)
+        try writeSkill(at: resourceSkill, marker: "from-main-resource")
+
+        let fallbackBundle = dir.appendingPathComponent("fallback/TunnelBar.app", isDirectory: true)
+        let fallbackSkill = fallbackBundle.appendingPathComponent("Contents/Resources/skills/tunnelbar", isDirectory: true)
+        try writeSkill(at: fallbackSkill, marker: "from-fallback-app")
+
+        let checkoutRoot = dir.appendingPathComponent("checkout", isDirectory: true)
+        let checkoutSkill = checkoutRoot.appendingPathComponent("skills/tunnelbar", isDirectory: true)
+        try writeSkill(at: checkoutSkill, marker: "from-checkout")
+        let nestedCWD = checkoutRoot.appendingPathComponent("Sources/TunnelBar/Core", isDirectory: true)
+        try fm.createDirectory(at: nestedCWD, withIntermediateDirectories: true)
+
+        let emptyDir = dir.appendingPathComponent("empty", isDirectory: true)
+        try fm.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        let bareExec = emptyDir.appendingPathComponent("bare-bin", isDirectory: false)
+        try Data().write(to: bareExec)
+
+        // Priority 1: enclosing .app via symlinked executable beats everything else
+        let located1 = ControlSkillManager.locateBundledSkillDirectory(
+            executableURL: symlinkedCLI,
+            mainResourceURL: resourceRoot,
+            fallbackBundleURL: fallbackBundle,
+            currentDirectoryURL: nestedCWD
+        )
+        XCTAssertEqual(located1, appSkill.resolvingSymlinksInPath().standardizedFileURL)
+
+        // Priority 2: mainResourceURL beats fallback bundle and checkout
+        let located2 = ControlSkillManager.locateBundledSkillDirectory(
+            executableURL: bareExec,
+            mainResourceURL: resourceRoot,
+            fallbackBundleURL: fallbackBundle,
+            currentDirectoryURL: nestedCWD
+        )
+        XCTAssertEqual(located2, resourceSkill.resolvingSymlinksInPath().standardizedFileURL)
+
+        // Priority 3: fallbackBundleURL beats checkout
+        let located3 = ControlSkillManager.locateBundledSkillDirectory(
+            executableURL: bareExec,
+            mainResourceURL: emptyDir,
+            fallbackBundleURL: fallbackBundle,
+            currentDirectoryURL: nestedCWD
+        )
+        XCTAssertEqual(located3, fallbackSkill.resolvingSymlinksInPath().standardizedFileURL)
+
+        // Priority 4a: ancestor checkout walk from currentDirectoryURL
+        let located4a = ControlSkillManager.locateBundledSkillDirectory(
+            executableURL: bareExec,
+            mainResourceURL: nil,
+            fallbackBundleURL: emptyDir.appendingPathComponent("Missing.app", isDirectory: true),
+            currentDirectoryURL: nestedCWD
+        )
+        XCTAssertEqual(located4a, checkoutSkill.resolvingSymlinksInPath().standardizedFileURL)
+
+        // Priority 4b: ancestor checkout walk from executableURL (.build/arm64-apple-macosx/debug/TunnelBar)
+        let swiftBuildExec = checkoutRoot
+            .appendingPathComponent(".build/arm64-apple-macosx/debug/TunnelBar", isDirectory: false)
+        try fm.createDirectory(at: swiftBuildExec.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: swiftBuildExec)
+        let located4b = ControlSkillManager.locateBundledSkillDirectory(
+            executableURL: swiftBuildExec,
+            mainResourceURL: nil,
+            fallbackBundleURL: emptyDir.appendingPathComponent("Missing.app", isDirectory: true),
+            currentDirectoryURL: emptyDir
+        )
+        XCTAssertEqual(located4b, checkoutSkill.resolvingSymlinksInPath().standardizedFileURL)
+
+        // Symlinked SKILL.md is rejected during lookup
+        let symlinkResRoot = dir.appendingPathComponent("symlink-res", isDirectory: true)
+        let symlinkSkillDir = symlinkResRoot.appendingPathComponent("skills/tunnelbar", isDirectory: true)
+        try fm.createDirectory(at: symlinkSkillDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(
+            at: symlinkSkillDir.appendingPathComponent("SKILL.md"),
+            withDestinationURL: checkoutSkill.appendingPathComponent("SKILL.md")
+        )
+        let locatedSymlinkOnly = ControlSkillManager.locateBundledSkillDirectory(
+            executableURL: bareExec,
+            mainResourceURL: symlinkResRoot,
+            fallbackBundleURL: emptyDir.appendingPathComponent("Missing.app", isDirectory: true),
+            currentDirectoryURL: emptyDir
+        )
+        XCTAssertNil(locatedSymlinkOnly)
+    }
 }

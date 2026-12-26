@@ -113,6 +113,9 @@ enum ControlCLICommand: Equatable, Sendable {
     case help
     case version
     case launch(wait: Bool, timeoutSeconds: Double, jsonOutput: Bool)
+    case skillHelp
+    case skillShow(jsonOutput: Bool)
+    case skillInstall(skillDirs: [String], dryRun: Bool, jsonOutput: Bool)
     case request(ControlRequest, jsonOutput: Bool)
 }
 
@@ -149,6 +152,8 @@ enum ControlCLI: Sendable {
       tunnelbar add [--name <name>] [--group <name>] [--host <host>] [--user <user>] [--ssh-port <1-65535>] [--key <path>] (-L|--local <spec>)... (-D|--dynamic <spec>)... [--from-ssh <cmd>] [--auto-connect | --no-auto-connect] [--auto-reconnect <inherit|on|off>] [--probe-quality <inherit|on|off>] [--dry-run] [--json]
       tunnelbar update <name|uuid> [--name <name>] [--group <name> | --clear-group] [--host <host>] [--user <user> | --clear-user] [--ssh-port <1-65535> | --clear-ssh-port] [--key <path> | --clear-key] [(-L|--local <spec> | -D|--dynamic <spec>)...] [--auto-connect | --no-auto-connect] [--auto-reconnect <inherit|on|off>] [--probe-quality <inherit|on|off>] [--dry-run] [--json]
       tunnelbar delete <name|uuid> [--dry-run] [--json]
+      tunnelbar skill show [--json]
+      tunnelbar skill install [--skill-dir <dir>]... [--dry-run] [--json]
       tunnelbar --version
       tunnelbar --help
 
@@ -159,14 +164,33 @@ enum ControlCLI: Sendable {
       --no-wait          Return immediately after launching TunnelBar.app
       --timeout <sec>    Wait timeout in seconds (1-60; default 10 for launch, 15 for connect)
       --diagnostics      Include linkQuality and sanitized recentStderr tail in status
-      --dry-run          Validate and preview add/update/delete without mutating state
+      --dry-run          Validate and preview add/update/delete/skill install without mutating state
       --from-ssh <cmd>   Import host, user, port, key, and -L/-D rules from an ssh command
+      --skill-dir <dir>  Target parent directory for 'skill install' (repeatable)
       --json             Emit deterministic single-line JSON output
 
     Exit codes:
       0  Command succeeded
       1  Tunnel failure, timeout, not found, ambiguous target, unauthorized, read-only config, or invalid config
-      2  TunnelBar is not running or CLI arguments are invalid
+      2  TunnelBar is not running, bundled skill not found, or CLI arguments are invalid
+    """
+
+    static let skillUsageText = """
+    Usage:
+      tunnelbar skill show [--json]
+      tunnelbar skill install [--skill-dir <dir>]... [--dry-run] [--json]
+      tunnelbar skill --help
+
+    Commands:
+      show               Print the bundled 'tunnelbar' Agent Skill (SKILL.md)
+      install            Install the bundled 'tunnelbar' Agent Skill into local skill directories
+
+    Options:
+      --skill-dir <dir>  Target parent directory for the 'tunnelbar' skill (repeatable;
+                         defaults to existing ~/.agents/skills, ~/.claude/skills,
+                         ~/.codex/skills, ~/.gemini/config/skills, or ~/.agents/skills)
+      --dry-run          Validate target directories and print planned paths without writing
+      --json             Emit deterministic single-line JSON output
     """
 
     static func parse(arguments: [String]) -> Result<ControlCLICommand, ControlCLIParseError>? {
@@ -199,6 +223,8 @@ enum ControlCLI: Sendable {
             return parseUpdate(rest)
         case "delete":
             return parseDelete(rest)
+        case "skill":
+            return parseSkill(rest)
         default:
             return .failure(
                 ControlCLIParseError(
@@ -302,7 +328,9 @@ enum ControlCLI: Sendable {
         versionProvider: () -> String = { AppIdentity.appVersionString },
         appBundleURLProvider: () -> URL? = { resolveAppBundleURL() },
         appLauncher: (URL) -> Bool = { defaultLaunchAppBundle(at: $0) },
-        pollIntervalSeconds: Double = 0.05
+        pollIntervalSeconds: Double = 0.05,
+        skillDirectoryProvider: () -> URL? = { ControlSkillManager.locateBundledSkillDirectory() },
+        defaultSkillDirsProvider: () -> [URL] = { ControlSkillManager.defaultSkillParentDirectories() }
     ) -> ControlCLIOutput? {
         guard let parsed = parse(arguments: arguments) else {
             return nil
@@ -314,6 +342,24 @@ enum ControlCLI: Sendable {
 
         case .success(.version):
             return ControlCLIOutput(exitCode: 0, stdout: "TunnelBar \(versionProvider())\n", stderr: "")
+
+        case .success(.skillHelp):
+            return ControlCLIOutput(exitCode: 0, stdout: skillUsageText + "\n", stderr: "")
+
+        case let .success(.skillShow(jsonOutput)):
+            return executeSkillShow(
+                jsonOutput: jsonOutput,
+                skillDirectoryProvider: skillDirectoryProvider
+            )
+
+        case let .success(.skillInstall(skillDirs, dryRun, jsonOutput)):
+            return executeSkillInstall(
+                skillDirs: skillDirs,
+                dryRun: dryRun,
+                jsonOutput: jsonOutput,
+                skillDirectoryProvider: skillDirectoryProvider,
+                defaultSkillDirsProvider: defaultSkillDirsProvider
+            )
 
         case let .failure(error):
             if error.jsonOutput {
@@ -338,6 +384,97 @@ enum ControlCLI: Sendable {
             let response = client.send(request)
             return renderOutput(response, jsonOutput: jsonOutput)
         }
+    }
+
+    private static func formatJSONValue<T: Encodable>(_ value: T) -> String {
+        guard let data = try? ControlSocketCodec.encodeLine(value) else {
+            return "{\"error\":\"invalid_request\",\"message\":\"Failed to encode JSON response.\",\"ok\":false,\"tunnels\":[]}\n"
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func renderSkillError(_ error: ControlSkillError, jsonOutput: Bool) -> ControlCLIOutput {
+        let code: Int32
+        switch error {
+        case .bundledSkillNotFound:
+            code = 2
+        case .invalidTargetDirectory, .selfOverwriteForbidden, .ioFailed:
+            code = 1
+        }
+        if jsonOutput {
+            let response = ControlResponse.failure(.invalidRequest, message: error.message)
+            return ControlCLIOutput(exitCode: code, stdout: formatJSON(response), stderr: "")
+        }
+        return ControlCLIOutput(exitCode: code, stdout: "", stderr: "Error: \(error.message)\n")
+    }
+
+    private static func executeSkillShow(
+        jsonOutput: Bool,
+        skillDirectoryProvider: () -> URL?
+    ) -> ControlCLIOutput {
+        guard let skillDirectory = skillDirectoryProvider() else {
+            return renderSkillError(.bundledSkillNotFound, jsonOutput: jsonOutput)
+        }
+        do {
+            let result = try ControlSkillManager.loadSkill(from: skillDirectory)
+            if jsonOutput {
+                return ControlCLIOutput(exitCode: 0, stdout: formatJSONValue(result), stderr: "")
+            }
+            let text = result.content.hasSuffix("\n") ? result.content : result.content + "\n"
+            return ControlCLIOutput(exitCode: 0, stdout: text, stderr: "")
+        } catch let error as ControlSkillError {
+            return renderSkillError(error, jsonOutput: jsonOutput)
+        } catch {
+            return renderSkillError(.ioFailed(error.localizedDescription), jsonOutput: jsonOutput)
+        }
+    }
+
+    private static func executeSkillInstall(
+        skillDirs: [String],
+        dryRun: Bool,
+        jsonOutput: Bool,
+        skillDirectoryProvider: () -> URL?,
+        defaultSkillDirsProvider: () -> [URL]
+    ) -> ControlCLIOutput {
+        guard let skillDirectory = skillDirectoryProvider() else {
+            return renderSkillError(.bundledSkillNotFound, jsonOutput: jsonOutput)
+        }
+        let targetDirs: [URL] = skillDirs.isEmpty
+            ? defaultSkillDirsProvider()
+            : skillDirs.map(expandSkillDirPath)
+        do {
+            let result = try ControlSkillManager.installSkill(
+                from: skillDirectory,
+                into: targetDirs,
+                dryRun: dryRun
+            )
+            if jsonOutput {
+                return ControlCLIOutput(exitCode: 0, stdout: formatJSONValue(result), stderr: "")
+            }
+            let versionSuffix = result.version.map { " (v\($0))" } ?? ""
+            let header = result.dryRun
+                ? "[dry-run] Would install skill '\(result.skill)'\(versionSuffix) to:"
+                : "Installed skill '\(result.skill)'\(versionSuffix):"
+            let lines = [header] + result.installedPaths.map { "  \($0)" }
+            return ControlCLIOutput(exitCode: 0, stdout: lines.joined(separator: "\n") + "\n", stderr: "")
+        } catch let error as ControlSkillError {
+            return renderSkillError(error, jsonOutput: jsonOutput)
+        } catch {
+            return renderSkillError(.ioFailed(error.localizedDescription), jsonOutput: jsonOutput)
+        }
+    }
+
+    private static func expandSkillDirPath(_ raw: String) -> URL {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let expanded: String
+        if raw == "~" {
+            expanded = home
+        } else if raw.hasPrefix("~/") {
+            expanded = home + String(raw.dropFirst())
+        } else {
+            expanded = raw
+        }
+        return URL(fileURLWithPath: expanded, isDirectory: true)
     }
 
     private static func renderOutput(_ response: ControlResponse, jsonOutput: Bool) -> ControlCLIOutput {
@@ -1267,6 +1404,101 @@ enum ControlCLI: Sendable {
         }
 
         return .success(.request(.delete(target: .tunnel(rawTarget), dryRun: dryRun), jsonOutput: jsonOutput))
+    }
+
+    private static func parseSkill(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
+        guard let sub = args.first else {
+            return .success(.skillHelp)
+        }
+        let rest = Array(args.dropFirst())
+        let wantsJSON = args.contains("--json")
+
+        switch sub {
+        case "help", "--help", "-h":
+            return .success(.skillHelp)
+        case "show":
+            return parseSkillShow(rest)
+        case "install":
+            return parseSkillInstall(rest)
+        default:
+            return .failure(
+                ControlCLIParseError(
+                    message: "Unknown 'skill' subcommand '\(sub)'. Run 'tunnelbar skill --help' for usage.",
+                    jsonOutput: wantsJSON
+                )
+            )
+        }
+    }
+
+    private static func parseSkillShow(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
+        let wantsJSON = args.contains("--json")
+        var jsonOutput = false
+
+        for arg in args {
+            switch arg {
+            case "-h", "--help":
+                return .success(.skillHelp)
+            case "--json":
+                jsonOutput = true
+            default:
+                if arg.hasPrefix("-") {
+                    return .failure(ControlCLIParseError(message: "Unknown option '\(arg)' for 'skill show'.", jsonOutput: wantsJSON))
+                }
+                return .failure(ControlCLIParseError(message: "Unexpected argument '\(arg)' for 'skill show'.", jsonOutput: wantsJSON))
+            }
+        }
+
+        return .success(.skillShow(jsonOutput: jsonOutput))
+    }
+
+    private static func parseSkillInstall(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
+        let wantsJSON = args.contains("--json")
+        var jsonOutput = false
+        var dryRun = false
+        var skillDirs: [String] = []
+        var i = 0
+
+        func fail(_ message: String) -> Result<ControlCLICommand, ControlCLIParseError> {
+            .failure(ControlCLIParseError(message: message, jsonOutput: wantsJSON))
+        }
+
+        while i < args.count {
+            let arg = args[i]
+            switch arg {
+            case "-h", "--help":
+                return .success(.skillHelp)
+            case "--json":
+                jsonOutput = true
+                i += 1
+            case "--dry-run":
+                dryRun = true
+                i += 1
+            case "--skill-dir":
+                guard i + 1 < args.count else {
+                    return fail("--skill-dir requires a directory path.")
+                }
+                let raw = args[i + 1]
+                guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return fail("--skill-dir cannot be empty.")
+                }
+                skillDirs.append(raw)
+                i += 2
+            default:
+                if let raw = extractEqualsOption(arg, prefix: "--skill-dir=") {
+                    guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        return fail("--skill-dir cannot be empty.")
+                    }
+                    skillDirs.append(raw)
+                    i += 1
+                } else if arg.hasPrefix("-") {
+                    return fail("Unknown option '\(arg)' for 'skill install'.")
+                } else {
+                    return fail("Unexpected argument '\(arg)' for 'skill install'.")
+                }
+            }
+        }
+
+        return .success(.skillInstall(skillDirs: skillDirs, dryRun: dryRun, jsonOutput: jsonOutput))
     }
 
     private static func isForbiddenPasswordOption(_ arg: String) -> Bool {
