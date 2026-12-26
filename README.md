@@ -13,8 +13,7 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-2563eb?style=flat-square)](LICENSE)
 
 <p align="center">
-  <img src="assets/screenshots/popover.png" alt="TunnelBar Light Mode menu bar popover showing AI Lab and Homelab groups, multi-rule port copy pills, live latency bars, and one-click Use :8124 port-conflict recovery" width="49%" />
-  <img src="assets/screenshots/popover-dark.png" alt="TunnelBar Dark Mode menu bar popover with Optical Mint-Cyan status badges, live latency chips, and inline conflict recovery" width="49%" />
+  <img src="assets/screenshots/hero.png" alt="TunnelBar hero banner showing OpenSSH -L and -D optical conduit to ml@h100.lab.example:2222 at 18 ms and four capability badges" width="888" />
 </p>
 
 **Scope and non-goals.** TunnelBar manages local `-L` port forwards and local `-D` SOCKS5 proxies on macOS 14.0+ (`LSUIElement`, no idle Dock icon) via `/usr/bin/ssh`, using key and `ssh-agent` authentication or isolated `0o600` `SSH_ASKPASS` password authentication. Remote `-R` forwarding, macOS system proxy edits, interactive MFA or OTP terminal prompts, embedded third-party SSH libraries, and Linux or Windows builds are out of scope.
@@ -42,6 +41,18 @@ Release binaries are currently ad hoc signed. See [GitHub Releases ZIP](#downloa
 
 ## Highlights
 
+### Menu bar control in Light and Dark Mode
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/popover-dark.png" />
+    <img src="assets/screenshots/popover.png" alt="TunnelBar menu bar popover showing AI Lab and Homelab groups, multi-rule port copy pills, live latency bars, and one-click Use :8124 port-conflict recovery" width="400" />
+  </picture>
+</p>
+
+- **Glanceable menu bar popover (`LSUIElement`, no Dock icon).** Toggle single tunnels or collapsible groups in one click, copy local endpoints from port pills, and render automatically in Light or Dark Mode to match your macOS appearance.
+- **Full keyboard control and global hotkey.** Navigate by keyboard (`↑`/`↓`, `Space`, `Return`/`⌘C`, `⌘O`, `⌘E`, `⌘N`, `⌘F`, `Esc`), or bind an optional permission-free Carbon global shortcut in **Settings -> General**.
+
 ### Optical conduit, live link telemetry, and multi-rule sessions
 
 <p align="center">
@@ -51,7 +62,7 @@ Release binaries are currently ad hoc signed. See [GitHub Releases ZIP](#downloa
 - **Unified conduit and telemetry deck.** Displays `Local -> SSH -> Target` hops with clickable copy endpoints, handshake pulses, and hop-specific fault targeting. The recessed telemetry band tracks 16-sample RTT, jitter, and rolling 30-packet loss when enabled globally or per tunnel.
 - **Multi-rule `-L` and `-D` in one session.** Packs multiple local port forwards and dynamic SOCKS5 proxies into a single `/usr/bin/ssh` process. Darwin `proc_pidfdinfo` confirms every listening socket in one pass without sending synthetic TCP probe connections.
 - **Zero-nag import.** Paste a full `ssh -L` or `ssh -D` command or import hosts from `~/.ssh/config` (`Include` globs supported). TunnelBar runs lazy `ssh -G` forward-collision previews upfront and never reads your clipboard passively.
-- **Tactile workspace and persistent drag-and-drop.** Data-driven collapsible groups stay flat when ungrouped, and drag-and-drop reorders tunnels and groups without interrupting live SSH sessions. Navigate the popover by keyboard (`↑`/`↓`, `Space`, `Return`/`⌘C`, `⌘O`, `⌘E`, `⌘N`, `⌘F`, `Esc`), or bind an optional permission-free Carbon global hotkey.
+- **Tactile workspace and persistent drag-and-drop.** Data-driven collapsible groups stay flat when ungrouped, and drag-and-drop reorders tunnels and groups in the sidebar without interrupting live SSH sessions.
 - **Native bilingual macOS integration.** Switch live without restarting between English, Simplified Chinese (`zh-Hans`), and Follow macOS. Enable Launch at Login (`SMAppService`), opt-in 3-second-coalesced failure and recovery notifications, or opt-in GitHub Releases update checks.
 
 ### One-click conflict recovery and hardened diagnostics

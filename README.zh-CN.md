@@ -13,8 +13,7 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-2563eb?style=flat-square)](LICENSE)
 
 <p align="center">
-  <img src="assets/screenshots/popover-zh.png" alt="TunnelBar 浅色模式菜单栏弹窗，展示 AI Lab 与 Homelab 分组、多规则端口拷贝胶囊、实时时延信号条与一键改用 :8124 冲突恢复" width="49%" />
-  <img src="assets/screenshots/popover-dark-zh.png" alt="TunnelBar 深色模式菜单栏弹窗，展示光学薄荷青连接徽标、实时链路时延与行内端口冲突恢复" width="49%" />
+  <img src="assets/screenshots/hero-zh.png" alt="TunnelBar 宣传海报，展示连接至 ml@h100.lab.example:2222 的 18 ms 光纤链路与四大核心能力徽标" width="888" />
 </p>
 
 **适用范围与非目标。** TunnelBar 专注于 macOS 14.0+ 平台，通过系统 `/usr/bin/ssh`（密钥/`ssh-agent` 认证或 `0o600` 隔离的 `SSH_ASKPASS` 密码认证）管理本地端口转发（`-L`）与本地动态 SOCKS5 代理（`-D`）。远程端口转发（`-R`）、修改 macOS 系统全局代理、交互式 MFA/OTP 终端弹窗、内置第三方 SSH 协议库以及 Linux/Windows 平台不在本项目范围内。
@@ -40,6 +39,18 @@ tunnelbar skill install   # 或使用社区跨宿主安装器: npx skills add wi
 
 ## 核心亮点
 
+### 菜单栏极速操控与明暗自适应外观
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/popover-dark-zh.png" />
+    <img src="assets/screenshots/popover-zh.png" alt="TunnelBar 菜单栏弹窗，展示 AI Lab 与 Homelab 分组、多规则端口拷贝胶囊、实时时延信号条与一键改用 :8124 冲突恢复" width="400" />
+  </picture>
+</p>
+
+- **即开即用的菜单栏控制面板（`LSUIElement` 常驻无 Dock 图标）。** 单击切换单条隧道或整组连接，点击端口胶囊直接拷贝本地地址，并随系统或 GitHub 页面主题自动呈现浅色或深色光学外观。
+- **全键盘导航与免权限全局热键。** 弹窗支持完整键盘操作（`↑`/`↓`、`Space`、`Return`/`⌘C`、`⌘O`、`⌘E`、`⌘N`、`⌘F`、`Esc`），并可在 **设置 -> 通用** 中绑定无需辅助功能授权的 Carbon 全局快捷键。
+
 ### 光纤链路仪表盘、实时遥测与多规则会话
 
 <p align="center">
@@ -49,7 +60,7 @@ tunnelbar skill install   # 或使用社区跨宿主安装器: npx skills add wi
 - **一体化链路与遥测仪表盘。** 顶部单卡呈现 `本地 -> SSH -> 目标` 三跳拓扑，支持单击端点拷贝、连接握手脉冲与具体故障跳红橙定位，底部内嵌实时连接质量、RTT、抖动、30 包滚动丢包率与 16 点趋势图（在 **设置 -> 通用** 或单条隧道开启）。
 - **单会话多规则 `-L` 与 `-D`。** 在同一 `/usr/bin/ssh` 进程内组合多条本地端口转发与动态 SOCKS5 代理，借助 Darwin `proc_pidfdinfo` 单趟确认全部监听端口就绪，不发送任何虚假 TCP 探测连接。
 - **零打扰导入。** 一键解析粘贴的完整 `ssh -L/-D` 命令或扫描 `~/.ssh/config` 主机别名（支持 `Include` 通配），通过按需 `ssh -G` 提前预警本地配置转发冲突，打开页面时不读取剪贴板。
-- **折叠分组工作区与持久化拖拽排序。** 数据驱动的可折叠分组在无分组时保持平铺列表，侧边栏支持直接拖拽调整隧道与分组顺序且不断开活跃 SSH 连接；弹窗支持全键盘导航（`↑`/`↓`、`Space`、`Return`/`⌘C`、`⌘O`、`⌘E`、`⌘N`、`⌘F`、`Esc`）与免系统授权的 Carbon 全局快捷键。
+- **折叠分组工作区与持久化拖拽排序。** 数据驱动的可折叠分组在无分组时保持平铺列表，侧边栏支持直接拖拽调整隧道与分组顺序且不断开活跃 SSH 连接。
 - **双语原生 macOS 体验。** 采用 `LSUIElement` 菜单栏形态（常驻无 Dock 图标），支持英文、简体中文（`zh-Hans`）与跟随系统免重启即时切换，集成登录时启动（`SMAppService`）、3 秒聚合的故障与恢复系统通知以及按需 GitHub Releases 更新检查。
 
 ### 一键端口冲突自愈与加固诊断

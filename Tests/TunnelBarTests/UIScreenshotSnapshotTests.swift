@@ -42,6 +42,391 @@ private final class ActiveAppearanceOffscreenWindow: NSWindow {
     override var isMainWindow: Bool { true }
 }
 
+private struct HeroPortalArchWatermark: View {
+    var body: some View {
+        Canvas { context, size in
+            let centerX = size.width * 0.75
+            let baselineY = size.height * 0.73
+            let specs: [(radius: CGFloat, springOffset: CGFloat, opacity: Double, lineWidth: CGFloat)] = [
+                (78, 52, 0.17, 1.25),
+                (128, 70, 0.115, 1.1),
+                (180, 88, 0.075, 1.0),
+            ]
+
+            for spec in specs {
+                var path = Path()
+                let springY = baselineY - spec.springOffset
+                path.move(to: CGPoint(x: centerX - spec.radius, y: baselineY))
+                path.addLine(to: CGPoint(x: centerX - spec.radius, y: springY))
+                path.addArc(
+                    center: CGPoint(x: centerX, y: springY),
+                    radius: spec.radius,
+                    startAngle: .degrees(180),
+                    endAngle: .degrees(0),
+                    clockwise: false
+                )
+                path.addLine(to: CGPoint(x: centerX + spec.radius, y: baselineY))
+                context.stroke(
+                    path,
+                    with: .color(Color(red: 0.24, green: 0.92, blue: 0.82).opacity(spec.opacity)),
+                    lineWidth: spec.lineWidth
+                )
+            }
+
+            var horizon = Path()
+            horizon.move(to: CGPoint(x: centerX - 236, y: baselineY))
+            horizon.addLine(to: CGPoint(x: centerX + 236, y: baselineY))
+            context.stroke(
+                horizon,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(red: 0.24, green: 0.92, blue: 0.82).opacity(0.0),
+                        Color(red: 0.24, green: 0.92, blue: 0.82).opacity(0.16),
+                        Color(red: 0.24, green: 0.92, blue: 0.82).opacity(0.0),
+                    ]),
+                    startPoint: CGPoint(x: centerX - 236, y: baselineY),
+                    endPoint: CGPoint(x: centerX + 236, y: baselineY)
+                ),
+                lineWidth: 1.0
+            )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct HeroOpticalBridge: View {
+    private let mint = Color(red: 0.20, green: 0.93, blue: 0.80)
+
+    var body: some View {
+        GeometryReader { geo in
+            let midY = geo.size.height * 0.5
+            let endX = max(12, geo.size.width - 2)
+            let midX = endX * 0.48
+
+            ZStack {
+                Path { path in
+                    path.move(to: CGPoint(x: 2, y: midY))
+                    path.addLine(to: CGPoint(x: endX - 2, y: midY))
+                }
+                .stroke(
+                    LinearGradient(
+                        colors: [mint.opacity(0.38), mint.opacity(0.92), mint.opacity(0.75)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    style: StrokeStyle(lineWidth: 1.75, lineCap: .round)
+                )
+
+                Path { path in
+                    path.move(to: CGPoint(x: endX - 6.5, y: midY - 3.75))
+                    path.addLine(to: CGPoint(x: endX - 1.5, y: midY))
+                    path.addLine(to: CGPoint(x: endX - 6.5, y: midY + 3.75))
+                }
+                .stroke(mint.opacity(0.92), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+
+                Circle()
+                    .fill(mint.opacity(0.28))
+                    .frame(width: 11, height: 11)
+                    .position(x: midX, y: midY)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 4.5, height: 4.5)
+                    .overlay(Circle().stroke(mint, lineWidth: 1))
+                    .position(x: midX, y: midY)
+            }
+        }
+        .frame(height: 18)
+        .frame(minWidth: 34, maxWidth: .infinity)
+    }
+}
+
+private struct TunnelBarHeroPosterView: View {
+    let language: AppLanguage
+    let appIcon: NSImage?
+
+    private let mintAccent = Color(red: 0.20, green: 0.93, blue: 0.80)
+    private let primaryInk = Color(red: 0.97, green: 0.985, blue: 1.0)
+    private let secondaryInk = Color(red: 0.60, green: 0.70, blue: 0.82)
+
+    private var isChinese: Bool {
+        language == .simplifiedChinese
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            backgroundCanvas
+            HeroPortalArchWatermark()
+
+            VStack(alignment: .leading, spacing: 0) {
+                headerRow
+                Spacer(minLength: 24)
+                headlineBlock
+                Spacer(minLength: 26)
+                conduitShowcaseBar
+                pillsRow
+                    .padding(.top, 12)
+            }
+            .padding(.horizontal, 44)
+            .padding(.vertical, 36)
+        }
+        .frame(width: 888, height: 456)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.18),
+                            mintAccent.opacity(0.20),
+                            Color.white.opacity(0.08),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    private var backgroundCanvas: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.026, green: 0.043, blue: 0.082),
+                    Color(red: 0.038, green: 0.072, blue: 0.138),
+                    Color(red: 0.020, green: 0.033, blue: 0.066),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            RadialGradient(
+                colors: [
+                    Color(red: 0.14, green: 0.88, blue: 0.78).opacity(0.20),
+                    Color(red: 0.08, green: 0.56, blue: 0.84).opacity(0.09),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: 0.78, y: 0.44),
+                startRadius: 16,
+                endRadius: 420
+            )
+
+            RadialGradient(
+                colors: [
+                    Color(red: 0.18, green: 0.45, blue: 0.92).opacity(0.16),
+                    Color.clear,
+                ],
+                center: UnitPoint(x: 0.18, y: 0.08),
+                startRadius: 8,
+                endRadius: 340
+            )
+        }
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 10) {
+            if let appIcon {
+                Image(nsImage: appIcon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 34, height: 34)
+                    .shadow(color: Color.black.opacity(0.36), radius: 6, y: 3)
+            }
+
+            Text(verbatim: "TunnelBar")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(primaryInk)
+
+            Spacer(minLength: 0)
+
+            Text(verbatim: isChinese ? "macOS 14+  ·  Swift 6  ·  原生 OpenSSH" : "macOS 14+  ·  Swift 6  ·  /usr/bin/ssh")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color(red: 0.70, green: 0.80, blue: 0.91))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .inset(by: 0.5)
+                        .stroke(Color.white.opacity(0.13), lineWidth: 0.75)
+                )
+        }
+    }
+
+    private var headlineBlock: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: isChinese ? 6 : 2) {
+                Text(verbatim: isChinese ? "每一条 SSH 隧道，" : "Every SSH tunnel,")
+                    .font(.system(size: isChinese ? 38 : 42, weight: .bold))
+                    .tracking(isChinese ? -0.3 : -0.9)
+                    .foregroundStyle(primaryInk)
+
+                Text(verbatim: isChinese ? "在菜单栏里清晰可见、断线自愈。" : "self-healing in your menu bar.")
+                    .font(.system(size: isChinese ? 38 : 42, weight: .bold))
+                    .tracking(isChinese ? -0.3 : -0.9)
+                    .foregroundStyle(mintAccent)
+            }
+
+            HStack(spacing: 0) {
+                Text(verbatim: isChinese ? "本地 -L 与 -D SOCKS5" : "OpenSSH -L & -D SOCKS5")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.91, green: 0.95, blue: 1.0))
+                Text(
+                    verbatim: isChinese
+                        ? "  ·  实时时延遥测  ·  端口冲突一键改绑  ·  内置 CLI 与 Agent Skill"
+                        : "  ·  live RTT telemetry  ·  1-click port conflict fix  ·  CLI & Agent Skill"
+                )
+                .font(.system(size: 14.5, weight: .regular))
+                .foregroundStyle(secondaryInk)
+            }
+        }
+    }
+
+    private var conduitShowcaseBar: some View {
+        HStack(spacing: 10) {
+            conduitNodePill(
+                symbol: "laptopcomputer",
+                symbolColor: mintAccent,
+                label: "127.0.0.1:8000 · :8888"
+            )
+
+            HeroOpticalBridge()
+
+            conduitNodePill(
+                symbol: "globe",
+                symbolColor: Color(red: 0.48, green: 0.82, blue: 0.99),
+                label: "ml@h100.lab.example:2222"
+            )
+
+            HeroOpticalBridge()
+
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(mintAccent)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: mintAccent.opacity(0.75), radius: 4)
+
+                Text(verbatim: "vLLM & Jupyter")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(primaryInk)
+
+                Text(verbatim: "·")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(secondaryInk.opacity(0.7))
+
+                Text(verbatim: "18 ms")
+                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(mintAccent)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(mintAccent.opacity(0.11))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(mintAccent.opacity(0.30), lineWidth: 0.75)
+            )
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 58)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(Color(red: 0.052, green: 0.092, blue: 0.168).opacity(0.88))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(mintAccent.opacity(0.24), lineWidth: 0.9)
+        )
+    }
+
+    private func conduitNodePill(symbol: String, symbolColor: Color, label: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(symbolColor)
+            Text(verbatim: label)
+                .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(Color(red: 0.92, green: 0.96, blue: 1.0))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.white.opacity(0.055))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+        )
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var pillsRow: some View {
+        let items: [(symbol: String, tint: Color, title: String)] = [
+            (
+                "point.3.connected.trianglepath.dotted",
+                Color(red: 0.10, green: 0.74, blue: 0.65),
+                isChinese ? "单会话多规则 -L / -D" : "Multi-Rule -L & -D"
+            ),
+            (
+                "bolt.horizontal.fill",
+                Color(red: 0.05, green: 0.58, blue: 0.88),
+                isChinese ? "休眠与切网自动自愈" : "Sleep & Wi-Fi Heal"
+            ),
+            (
+                "arrow.triangle.swap",
+                Color(red: 0.88, green: 0.54, blue: 0.12),
+                isChinese ? "端口冲突一键改绑" : "1-Click Port Fix"
+            ),
+            (
+                "terminal.fill",
+                Color(red: 0.30, green: 0.46, blue: 0.94),
+                isChinese ? "CLI 与 Agent Skill" : "CLI & Agent Skill"
+            ),
+        ]
+
+        return HStack(spacing: 12) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(item.tint)
+                            .frame(width: 26, height: 26)
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color.white)
+                    }
+
+                    Text(verbatim: item.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.90, green: 0.95, blue: 1.0))
+                        .lineLimit(1)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 11)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color(red: 0.046, green: 0.078, blue: 0.142).opacity(0.92))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
+                )
+            }
+        }
+    }
+}
+
 private struct MenuBarPopoverShowcaseFrame<Content: View>: View {
     let activeCount: Int
     let clockText: String
@@ -362,10 +747,25 @@ final class UIScreenshotSnapshotTests: XCTestCase {
         let outputDir = URL(fileURLWithPath: outputDirPath, isDirectory: true)
         try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let heroAppIcon = NSImage(contentsOf: repoRoot.appendingPathComponent("assets/AppIcon.png"))
+
         for (language, suffix, clockText) in [
             (AppLanguage.english, "", "Mon 9:41 AM"),
             (AppLanguage.simplifiedChinese, "-zh", "周一 09:41"),
         ] {
+            let heroPoster = TunnelBarHeroPosterView(language: language, appIcon: heroAppIcon)
+                .environment(\.colorScheme, .dark)
+
+            try renderViewToPNG(
+                heroPoster,
+                fixedSize: NSSize(width: 888, height: 456),
+                appearanceName: .darkAqua,
+                destination: outputDir.appendingPathComponent("hero\(suffix).png")
+            )
             let localizer = Localizer(
                 language: language,
                 locator: ResourceLocator(),
