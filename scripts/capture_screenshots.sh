@@ -9,7 +9,7 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
     cat <<'EOF'
 Usage: ./scripts/capture_screenshots.sh [output_dir]
 
-Render sanitized Retina UI screenshots (popover*.png, settings*.png, and diagnostics*.png)
+Render sanitized Retina UI screenshots (popover*.png, popover-dark*.png, settings*.png, and diagnostics*.png)
 from synthetic example.com tunnel fixtures without reading ~/.tunnelbar/config.json or spawning SSH.
 EOF
     exit 0

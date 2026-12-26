@@ -45,6 +45,7 @@ private final class ActiveAppearanceOffscreenWindow: NSWindow {
 private struct MenuBarPopoverShowcaseFrame<Content: View>: View {
     let activeCount: Int
     let clockText: String
+    var isDark: Bool = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -55,19 +56,27 @@ private struct MenuBarPopoverShowcaseFrame<Content: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.black.opacity(0.14), lineWidth: 0.75)
+                        .strokeBorder(
+                            isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.14),
+                            lineWidth: 0.75
+                        )
                 )
-                .shadow(color: Color.black.opacity(0.18), radius: 16, y: 7)
+                .shadow(color: Color.black.opacity(isDark ? 0.46 : 0.18), radius: 16, y: 7)
                 .padding(.top, 7)
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)
         }
         .background(
             LinearGradient(
-                colors: [
-                    Color(red: 0.92, green: 0.94, blue: 0.97),
-                    Color(red: 0.88, green: 0.91, blue: 0.96),
-                ],
+                colors: isDark
+                    ? [
+                        Color(red: 0.08, green: 0.11, blue: 0.16),
+                        Color(red: 0.05, green: 0.07, blue: 0.11),
+                    ]
+                    : [
+                        Color(red: 0.92, green: 0.94, blue: 0.97),
+                        Color(red: 0.88, green: 0.91, blue: 0.96),
+                    ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -75,42 +84,45 @@ private struct MenuBarPopoverShowcaseFrame<Content: View>: View {
     }
 
     private var menuBarStrip: some View {
-        HStack(spacing: 14) {
+        let primaryInk = isDark ? Color.white.opacity(0.90) : Color.black.opacity(0.88)
+        let secondaryInk = isDark ? Color.white.opacity(0.76) : Color.black.opacity(0.72)
+
+        return HStack(spacing: 14) {
             Spacer(minLength: 0)
 
             Image(systemName: "wifi")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.black.opacity(0.72))
+                .foregroundStyle(secondaryInk)
 
             HStack(spacing: 3.5) {
                 Image(nsImage: StatusItemController.makeTemplateIcon(for: .connected))
                     .renderingMode(.template)
-                    .foregroundStyle(Color.black.opacity(0.88))
+                    .foregroundStyle(primaryInk)
                 Text(verbatim: "\(activeCount)")
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Color.black.opacity(0.88))
+                    .foregroundStyle(primaryInk)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.black.opacity(0.12))
+                    .fill(isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.12))
             )
 
             Image(systemName: "switch.2")
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.black.opacity(0.72))
+                .foregroundStyle(secondaryInk)
 
             Text(verbatim: clockText)
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
-                .foregroundStyle(Color.black.opacity(0.84))
+                .foregroundStyle(isDark ? Color.white.opacity(0.86) : Color.black.opacity(0.84))
         }
         .padding(.horizontal, 20)
         .frame(height: 28)
-        .background(Color.white.opacity(0.78))
+        .background(isDark ? Color(red: 0.11, green: 0.14, blue: 0.20).opacity(0.88) : Color.white.opacity(0.78))
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Color.black.opacity(0.09))
+                .fill(isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.09))
                 .frame(height: 0.5)
         }
     }
@@ -129,7 +141,7 @@ final class UIScreenshotSnapshotTests: XCTestCase {
             id: UUID(uuidString: "11111111-1111-4111-8111-111111111111")!,
             name: "vLLM & Jupyter",
             group: "AI Lab",
-            host: "h100-01.lab.example",
+            host: "h100.lab.example",
             sshPort: 2222,
             user: "ml",
             authMethod: .key,
@@ -383,6 +395,31 @@ final class UIScreenshotSnapshotTests: XCTestCase {
                 fixedSize: nil,
                 appearanceName: .aqua,
                 destination: outputDir.appendingPathComponent("popover\(suffix).png")
+            )
+
+            let darkPopoverCard = LocalizedRootView(localizer: localizer) {
+                MenuBarPopoverShowcaseFrame(activeCount: store.connectedCount, clockText: clockText, isDark: true) {
+                    MenuBarPopoverView(
+                        store: store,
+                        configStore: configStore,
+                        workspaceModel: workspace,
+                        popoverState: popoverState,
+                        onOpenSettings: {},
+                        onAddTunnel: {},
+                        onEditTunnel: { _ in },
+                        onQuit: {}
+                    )
+                }
+            }
+            .environment(\.controlActiveState, .key)
+            .environment(\.colorScheme, .dark)
+            .tint(.accentColor)
+
+            try renderViewToPNG(
+                darkPopoverCard,
+                fixedSize: nil,
+                appearanceName: .darkAqua,
+                destination: outputDir.appendingPathComponent("popover-dark\(suffix).png")
             )
 
             workspace.selectedTab = .tunnels
