@@ -89,16 +89,529 @@ extension ControlTarget: Codable {
     }
 }
 
+enum ControlForwardSpec: Equatable, Sendable {
+    case local(localPort: Int, remoteBindAddress: String, remotePort: Int)
+    case dynamic(localPort: Int)
+
+    func toForwardRule() -> ForwardRule {
+        switch self {
+        case let .local(localPort, remoteBindAddress, remotePort):
+            ForwardRule(kind: .local(
+                localPort: localPort,
+                remoteBindAddress: remoteBindAddress,
+                remotePort: remotePort
+            ))
+        case let .dynamic(localPort):
+            ForwardRule(kind: .dynamic(localPort: localPort))
+        }
+    }
+
+    static func from(_ rule: ForwardRule) -> ControlForwardSpec? {
+        switch rule.kind {
+        case let .local(localPort, remoteBindAddress, remotePort):
+            .local(localPort: localPort, remoteBindAddress: remoteBindAddress, remotePort: remotePort)
+        case let .dynamic(localPort):
+            .dynamic(localPort: localPort)
+        case .remote:
+            nil
+        }
+    }
+}
+
+extension ControlForwardSpec: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case type, localPort, remoteBindAddress, remotePort
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .type)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        switch kind {
+        case "local":
+            let localPort = try container.decode(Int.self, forKey: .localPort)
+            let remoteBindAddress = try container.decodeIfPresent(String.self, forKey: .remoteBindAddress) ?? "127.0.0.1"
+            let remotePort = try container.decode(Int.self, forKey: .remotePort)
+            self = .local(localPort: localPort, remoteBindAddress: remoteBindAddress, remotePort: remotePort)
+        case "dynamic":
+            let localPort = try container.decode(Int.self, forKey: .localPort)
+            self = .dynamic(localPort: localPort)
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .type,
+                in: container,
+                debugDescription: "Unsupported control forward spec type: \(kind)"
+            )
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .local(localPort, remoteBindAddress, remotePort):
+            try container.encode("local", forKey: .type)
+            try container.encode(localPort, forKey: .localPort)
+            try container.encode(remoteBindAddress, forKey: .remoteBindAddress)
+            try container.encode(remotePort, forKey: .remotePort)
+        case let .dynamic(localPort):
+            try container.encode("dynamic", forKey: .type)
+            try container.encode(localPort, forKey: .localPort)
+        }
+    }
+}
+
+struct ControlTunnelCreateSpec: Equatable, Sendable {
+    let name: String
+    let group: String
+    let host: String
+    let sshPort: Int?
+    let user: String
+    let sshKeyPath: String
+    let forwards: [ControlForwardSpec]
+    let enabled: Bool
+    let autoReconnect: Bool?
+    let probeConnectionQuality: Bool?
+
+    init(
+        name: String = "",
+        group: String = "",
+        host: String,
+        sshPort: Int? = nil,
+        user: String = "",
+        sshKeyPath: String = "",
+        forwards: [ControlForwardSpec],
+        enabled: Bool = false,
+        autoReconnect: Bool? = nil,
+        probeConnectionQuality: Bool? = nil
+    ) {
+        self.name = name
+        self.group = group
+        self.host = host
+        self.sshPort = sshPort
+        self.user = user
+        self.sshKeyPath = sshKeyPath
+        self.forwards = forwards
+        self.enabled = enabled
+        self.autoReconnect = autoReconnect
+        self.probeConnectionQuality = probeConnectionQuality
+    }
+
+    func toTunnelConfig(id: UUID = UUID()) -> TunnelConfig {
+        TunnelConfig(
+            id: id,
+            name: name,
+            group: group,
+            host: host,
+            sshPort: sshPort,
+            user: user,
+            authMethod: .key,
+            sshKeyPath: sshKeyPath,
+            rules: forwards.map { $0.toForwardRule() },
+            enabled: enabled,
+            autoReconnect: autoReconnect,
+            probeConnectionQuality: probeConnectionQuality
+        )
+    }
+}
+
+extension ControlTunnelCreateSpec: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case name, group, host, sshPort, user, sshKeyPath, forwards, enabled, autoReconnect, probeConnectionQuality
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.group = try container.decodeIfPresent(String.self, forKey: .group) ?? ""
+        self.host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
+        self.sshPort = try container.decodeIfPresent(Int.self, forKey: .sshPort)
+        self.user = try container.decodeIfPresent(String.self, forKey: .user) ?? ""
+        self.sshKeyPath = try container.decodeIfPresent(String.self, forKey: .sshKeyPath) ?? ""
+        self.forwards = try container.decodeIfPresent([ControlForwardSpec].self, forKey: .forwards) ?? []
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        self.autoReconnect = try container.decodeIfPresent(Bool.self, forKey: .autoReconnect)
+        self.probeConnectionQuality = try container.decodeIfPresent(Bool.self, forKey: .probeConnectionQuality)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(name, forKey: .name)
+        try container.encode(group, forKey: .group)
+        try container.encode(host, forKey: .host)
+        try container.encodeIfPresent(sshPort, forKey: .sshPort)
+        try container.encode(user, forKey: .user)
+        try container.encode(sshKeyPath, forKey: .sshKeyPath)
+        try container.encode(forwards, forKey: .forwards)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encodeIfPresent(autoReconnect, forKey: .autoReconnect)
+        try container.encodeIfPresent(probeConnectionQuality, forKey: .probeConnectionQuality)
+    }
+}
+
+enum ControlOptionalPatch<Value: Codable & Equatable & Sendable>: Equatable, Sendable {
+    case unchanged
+    case set(Value)
+    case clear
+
+    var isChanged: Bool {
+        if case .unchanged = self { return false }
+        return true
+    }
+
+    func applied(to current: Value?) -> Value? {
+        switch self {
+        case .unchanged: current
+        case let .set(value): value
+        case .clear: nil
+        }
+    }
+}
+
+extension ControlOptionalPatch: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case action, value
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let action = try container.decode(String.self, forKey: .action)
+        switch action {
+        case "unchanged":
+            self = .unchanged
+        case "clear":
+            self = .clear
+        case "set":
+            let value = try container.decode(Value.self, forKey: .value)
+            self = .set(value)
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .action,
+                in: container,
+                debugDescription: "Unsupported optional patch action: \(action)"
+            )
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .unchanged:
+            try container.encode("unchanged", forKey: .action)
+        case .clear:
+            try container.encode("clear", forKey: .action)
+        case let .set(value):
+            try container.encode("set", forKey: .action)
+            try container.encode(value, forKey: .value)
+        }
+    }
+}
+
+struct ControlTunnelUpdatePatch: Equatable, Sendable {
+    var name: String?
+    var group: String?
+    var host: String?
+    var sshPort: ControlOptionalPatch<Int>
+    var user: String?
+    var sshKeyPath: String?
+    var forwards: [ControlForwardSpec]?
+    var enabled: Bool?
+    var autoReconnect: ControlOptionalPatch<Bool>
+    var probeConnectionQuality: ControlOptionalPatch<Bool>
+
+    init(
+        name: String? = nil,
+        group: String? = nil,
+        host: String? = nil,
+        sshPort: ControlOptionalPatch<Int> = .unchanged,
+        user: String? = nil,
+        sshKeyPath: String? = nil,
+        forwards: [ControlForwardSpec]? = nil,
+        enabled: Bool? = nil,
+        autoReconnect: ControlOptionalPatch<Bool> = .unchanged,
+        probeConnectionQuality: ControlOptionalPatch<Bool> = .unchanged
+    ) {
+        self.name = name
+        self.group = group
+        self.host = host
+        self.sshPort = sshPort
+        self.user = user
+        self.sshKeyPath = sshKeyPath
+        self.forwards = forwards
+        self.enabled = enabled
+        self.autoReconnect = autoReconnect
+        self.probeConnectionQuality = probeConnectionQuality
+    }
+
+    var isEmpty: Bool {
+        name == nil
+            && group == nil
+            && host == nil
+            && !sshPort.isChanged
+            && user == nil
+            && sshKeyPath == nil
+            && forwards == nil
+            && enabled == nil
+            && !autoReconnect.isChanged
+            && !probeConnectionQuality.isChanged
+    }
+
+    func applied(to existing: TunnelConfig) -> TunnelConfig {
+        var updated = existing
+        if let name { updated.name = name }
+        if let group { updated.group = group }
+        if let host { updated.host = host }
+        updated.sshPort = sshPort.applied(to: existing.sshPort)
+        if let user { updated.user = user }
+        if let sshKeyPath { updated.sshKeyPath = sshKeyPath }
+        if let forwards { updated.rules = forwards.map { $0.toForwardRule() } }
+        if let enabled { updated.enabled = enabled }
+        updated.autoReconnect = autoReconnect.applied(to: existing.autoReconnect)
+        updated.probeConnectionQuality = probeConnectionQuality.applied(to: existing.probeConnectionQuality)
+        return updated
+    }
+}
+
+extension ControlTunnelUpdatePatch: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case name, group, host, sshPort, user, sshKeyPath, forwards, enabled, autoReconnect, probeConnectionQuality
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name)
+        self.group = try container.decodeIfPresent(String.self, forKey: .group)
+        self.host = try container.decodeIfPresent(String.self, forKey: .host)
+        self.sshPort = try container.decodeIfPresent(ControlOptionalPatch<Int>.self, forKey: .sshPort) ?? .unchanged
+        self.user = try container.decodeIfPresent(String.self, forKey: .user)
+        self.sshKeyPath = try container.decodeIfPresent(String.self, forKey: .sshKeyPath)
+        self.forwards = try container.decodeIfPresent([ControlForwardSpec].self, forKey: .forwards)
+        self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled)
+        self.autoReconnect = try container.decodeIfPresent(ControlOptionalPatch<Bool>.self, forKey: .autoReconnect) ?? .unchanged
+        self.probeConnectionQuality = try container.decodeIfPresent(ControlOptionalPatch<Bool>.self, forKey: .probeConnectionQuality) ?? .unchanged
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(name, forKey: .name)
+        try container.encodeIfPresent(group, forKey: .group)
+        try container.encodeIfPresent(host, forKey: .host)
+        if sshPort.isChanged { try container.encode(sshPort, forKey: .sshPort) }
+        try container.encodeIfPresent(user, forKey: .user)
+        try container.encodeIfPresent(sshKeyPath, forKey: .sshKeyPath)
+        try container.encodeIfPresent(forwards, forKey: .forwards)
+        try container.encodeIfPresent(enabled, forKey: .enabled)
+        if autoReconnect.isChanged { try container.encode(autoReconnect, forKey: .autoReconnect) }
+        if probeConnectionQuality.isChanged { try container.encode(probeConnectionQuality, forKey: .probeConnectionQuality) }
+    }
+}
+
+struct ControlLinkQualitySummary: Codable, Equatable, Sendable {
+    let grade: String
+    let rttMs: Double?
+    let jitterMs: Double?
+    let packetLossPercent: Double
+
+    static func from(_ snapshot: TunnelLinkQualitySnapshot) -> ControlLinkQualitySummary {
+        let gradeLabel: String
+        switch snapshot.grade {
+        case .good: gradeLabel = "good"
+        case .fair: gradeLabel = "fair"
+        case .poor: gradeLabel = "poor"
+        case .icmpBlocked: gradeLabel = "icmp_blocked"
+        }
+        return ControlLinkQualitySummary(
+            grade: gradeLabel,
+            rttMs: snapshot.latestRTTMilliseconds.flatMap { $0.isFinite ? $0 : nil },
+            jitterMs: snapshot.jitterMilliseconds.flatMap { $0.isFinite ? $0 : nil },
+            packetLossPercent: snapshot.rollingPacketLossPercent.isFinite ? snapshot.rollingPacketLossPercent : 0.0
+        )
+    }
+}
+
+enum ControlTunnelMutation: Equatable, Sendable {
+    case added(UUID)
+    case updated(TunnelConfig)
+    case deleted(UUID)
+}
+
+enum ControlDiagnosticsSanitizer: Sendable {
+    static let maxLines = 20
+    static let maxLineChars = 240
+    static let maxTotalBytes = 4_096
+
+    private static let ansiEscapeRegex = try! NSRegularExpression(
+        pattern: #"\u001B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007\u001B]*(?:\u0007|\u001B\\)|[@-Z\\^_])"#,
+        options: []
+    )
+    private static let passwordEchoRegex = try! NSRegularExpression(
+        pattern: #"(?:^|[^A-Za-z0-9])(?:password|passphrase|passwd)(?:\b[^\r\n]*:|\s*=)"#,
+        options: [.caseInsensitive]
+    )
+
+    static func sanitizeStderr(_ raw: String, homeDirectory: String = NSHomeDirectory()) -> [String] {
+        guard !raw.isEmpty else { return [] }
+
+        let homePrefixes = normalizedHomePrefixes(from: homeDirectory)
+        var cleanedLines: [String] = []
+
+        for rawLine in raw.split(whereSeparator: \.isNewline) {
+            let line = sanitizeLine(String(rawLine), homePrefixes: homePrefixes)
+            if !line.isEmpty {
+                cleanedLines.append(line)
+            }
+        }
+        guard !cleanedLines.isEmpty else { return [] }
+
+        var tail: [String] = []
+        tail.reserveCapacity(min(cleanedLines.count, maxLines))
+        var totalBytes = 0
+
+        for line in cleanedLines.reversed() {
+            if tail.count >= maxLines { break }
+            let lineBytes = line.utf8.count
+            let separatorBytes = tail.isEmpty ? 0 : 1
+            if totalBytes + separatorBytes + lineBytes > maxTotalBytes {
+                if tail.isEmpty {
+                    let truncated = truncateUTF8(line, maxBytes: maxTotalBytes)
+                    if !truncated.isEmpty {
+                        tail.append(truncated)
+                    }
+                }
+                break
+            }
+            tail.append(line)
+            totalBytes += separatorBytes + lineBytes
+        }
+
+        return tail.reversed()
+    }
+
+    private static func sanitizeLine(_ rawLine: String, homePrefixes: [String]) -> String {
+        let fullRange = NSRange(rawLine.startIndex..<rawLine.endIndex, in: rawLine)
+        let ansiStripped = ansiEscapeRegex.stringByReplacingMatches(
+            in: rawLine,
+            options: [],
+            range: fullRange,
+            withTemplate: ""
+        )
+
+        var strippedScalars = String.UnicodeScalarView()
+        strippedScalars.reserveCapacity(ansiStripped.unicodeScalars.count)
+        for scalar in ansiStripped.unicodeScalars {
+            if scalar == "\t" {
+                strippedScalars.append(" ")
+            } else if scalar.value < 0x20 || scalar.value == 0x7F {
+                continue
+            } else {
+                strippedScalars.append(scalar)
+            }
+        }
+
+        var line = String(strippedScalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty else { return "" }
+
+        let lineRange = NSRange(line.startIndex..<line.endIndex, in: line)
+        if passwordEchoRegex.firstMatch(in: line, options: [], range: lineRange) != nil {
+            return "[redacted]"
+        }
+
+        for prefix in homePrefixes {
+            line = redactPathPrefix(prefix, in: line)
+        }
+
+        if line.count > maxLineChars {
+            line = String(line.prefix(maxLineChars - 1)) + "…"
+        }
+        return line
+    }
+
+    private static func normalizedHomePrefixes(from homeDirectory: String) -> [String] {
+        func normalize(_ raw: String) -> String {
+            var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while trimmed.count > 1 && trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
+            return trimmed
+        }
+
+        var candidates: [String] = []
+        let primary = normalize(homeDirectory)
+        if !primary.isEmpty && primary != "/" {
+            candidates.append(primary)
+            let resolved = normalize(URL(fileURLWithPath: primary).resolvingSymlinksInPath().path)
+            if !resolved.isEmpty && resolved != "/" && resolved != primary {
+                candidates.append(resolved)
+            }
+        }
+        return candidates.sorted { $0.count > $1.count }
+    }
+
+    private static func redactPathPrefix(_ prefix: String, in text: String) -> String {
+        guard !prefix.isEmpty, text.contains(prefix) else { return text }
+        var result = ""
+        result.reserveCapacity(text.count)
+        var cursor = text.startIndex
+
+        while let range = text.range(of: prefix, range: cursor..<text.endIndex) {
+            let validLeft: Bool
+            if range.lowerBound == text.startIndex {
+                validLeft = true
+            } else {
+                let prev = text[text.index(before: range.lowerBound)]
+                validLeft = !(prev.isLetter || prev.isNumber || prev == "_" || prev == "-" || prev == ".")
+            }
+
+            let validRight: Bool
+            if range.upperBound == text.endIndex {
+                validRight = true
+            } else {
+                let next = text[range.upperBound]
+                validRight = next == "/" || next.isWhitespace || ":'\",;)]}".contains(next)
+            }
+
+            result.append(contentsOf: text[cursor..<range.lowerBound])
+            if validLeft && validRight {
+                result.append("~")
+            } else {
+                result.append(contentsOf: text[range])
+            }
+            cursor = range.upperBound
+        }
+
+        result.append(contentsOf: text[cursor..<text.endIndex])
+        return result
+    }
+
+    private static func truncateUTF8(_ text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var out = ""
+        var used = 0
+        let ellipsisBytes = "…".utf8.count
+        let budget = max(0, maxBytes - ellipsisBytes)
+        for ch in text {
+            let size = String(ch).utf8.count
+            if used + size > budget { break }
+            out.append(ch)
+            used += size
+        }
+        return budget > 0 ? out + "…" : ""
+    }
+}
+
 enum ControlRequest: Equatable, Sendable {
     case list(target: ControlTarget?)
-    case status(target: ControlTarget?)
+    case status(target: ControlTarget?, includeDiagnostics: Bool = false)
     case connect(target: ControlTarget, wait: Bool, timeoutSeconds: Double)
     case disconnect(target: ControlTarget)
+    case add(spec: ControlTunnelCreateSpec, dryRun: Bool)
+    case update(target: ControlTarget, patch: ControlTunnelUpdatePatch, dryRun: Bool)
+    case delete(target: ControlTarget, dryRun: Bool)
 }
 
 extension ControlRequest: Codable {
     private enum CodingKeys: String, CodingKey {
-        case command, target, wait, timeoutSeconds
+        case command, target, wait, timeoutSeconds, includeDiagnostics, spec, patch, dryRun
     }
 
     init(from decoder: Decoder) throws {
@@ -110,7 +623,8 @@ extension ControlRequest: Codable {
             self = .list(target: target)
         case "status":
             let target = try container.decodeIfPresent(ControlTarget.self, forKey: .target)
-            self = .status(target: target)
+            let includeDiagnostics = try container.decodeIfPresent(Bool.self, forKey: .includeDiagnostics) ?? false
+            self = .status(target: target, includeDiagnostics: includeDiagnostics)
         case "connect":
             let target = try container.decode(ControlTarget.self, forKey: .target)
             let wait = try container.decodeIfPresent(Bool.self, forKey: .wait) ?? false
@@ -124,6 +638,19 @@ extension ControlRequest: Codable {
         case "disconnect":
             let target = try container.decode(ControlTarget.self, forKey: .target)
             self = .disconnect(target: target)
+        case "add":
+            let spec = try container.decode(ControlTunnelCreateSpec.self, forKey: .spec)
+            let dryRun = try container.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false
+            self = .add(spec: spec, dryRun: dryRun)
+        case "update":
+            let target = try container.decode(ControlTarget.self, forKey: .target)
+            let patch = try container.decode(ControlTunnelUpdatePatch.self, forKey: .patch)
+            let dryRun = try container.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false
+            self = .update(target: target, patch: patch, dryRun: dryRun)
+        case "delete":
+            let target = try container.decode(ControlTarget.self, forKey: .target)
+            let dryRun = try container.decodeIfPresent(Bool.self, forKey: .dryRun) ?? false
+            self = .delete(target: target, dryRun: dryRun)
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .command,
@@ -139,9 +666,12 @@ extension ControlRequest: Codable {
         case let .list(target):
             try container.encode("list", forKey: .command)
             try container.encodeIfPresent(target, forKey: .target)
-        case let .status(target):
+        case let .status(target, includeDiagnostics):
             try container.encode("status", forKey: .command)
             try container.encodeIfPresent(target, forKey: .target)
+            if includeDiagnostics {
+                try container.encode(true, forKey: .includeDiagnostics)
+            }
         case let .connect(target, wait, timeoutSeconds):
             try container.encode("connect", forKey: .command)
             try container.encode(target, forKey: .target)
@@ -150,6 +680,19 @@ extension ControlRequest: Codable {
         case let .disconnect(target):
             try container.encode("disconnect", forKey: .command)
             try container.encode(target, forKey: .target)
+        case let .add(spec, dryRun):
+            try container.encode("add", forKey: .command)
+            try container.encode(spec, forKey: .spec)
+            try container.encode(dryRun, forKey: .dryRun)
+        case let .update(target, patch, dryRun):
+            try container.encode("update", forKey: .command)
+            try container.encode(target, forKey: .target)
+            try container.encode(patch, forKey: .patch)
+            try container.encode(dryRun, forKey: .dryRun)
+        case let .delete(target, dryRun):
+            try container.encode("delete", forKey: .command)
+            try container.encode(target, forKey: .target)
+            try container.encode(dryRun, forKey: .dryRun)
         }
     }
 }
@@ -162,6 +705,8 @@ enum ControlErrorCode: String, Codable, Equatable, Sendable {
     case invalidRequest = "invalid_request"
     case tunnelFailed = "tunnel_failed"
     case unauthorized = "unauthorized"
+    case readOnlyConfig = "read_only_config"
+    case invalidConfiguration = "invalid_configuration"
 }
 
 struct ControlForwardSummary: Codable, Equatable, Sendable {
@@ -323,9 +868,39 @@ struct ControlTunnelStatus: Codable, Equatable, Sendable {
     let forwards: [ControlForwardSummary]
     let failure: ControlFailureDetail?
     let warning: String?
+    let linkQuality: ControlLinkQualitySummary?
+    let recentStderr: [String]?
+
+    init(
+        id: String,
+        name: String,
+        group: String,
+        host: String,
+        state: String,
+        pid: Int32?,
+        connectedAt: String?,
+        forwards: [ControlForwardSummary],
+        failure: ControlFailureDetail?,
+        warning: String?,
+        linkQuality: ControlLinkQualitySummary? = nil,
+        recentStderr: [String]? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.group = group
+        self.host = host
+        self.state = state
+        self.pid = pid
+        self.connectedAt = connectedAt
+        self.forwards = forwards
+        self.failure = failure
+        self.warning = warning
+        self.linkQuality = linkQuality
+        self.recentStderr = recentStderr
+    }
 
     @MainActor
-    static func from(_ item: TunnelItem) -> ControlTunnelStatus {
+    static func from(_ item: TunnelItem, includeDiagnostics: Bool = false) -> ControlTunnelStatus {
         let stateName: String
         let pid: Int32?
         let connectedAt: String?
@@ -375,6 +950,13 @@ struct ControlTunnelStatus: Codable, Equatable, Sendable {
             }
         }
 
+        let linkQuality: ControlLinkQualitySummary? = includeDiagnostics
+            ? item.linkQuality.map(ControlLinkQualitySummary.from)
+            : nil
+        let recentStderr: [String]? = includeDiagnostics
+            ? ControlDiagnosticsSanitizer.sanitizeStderr(item.stderrBuffer.snapshot())
+            : nil
+
         return ControlTunnelStatus(
             id: item.id.uuidString,
             name: item.config.name,
@@ -385,7 +967,9 @@ struct ControlTunnelStatus: Codable, Equatable, Sendable {
             connectedAt: connectedAt,
             forwards: item.config.rules.compactMap(ControlForwardSummary.from),
             failure: failure,
-            warning: warningText
+            warning: warningText,
+            linkQuality: linkQuality,
+            recentStderr: recentStderr
         )
     }
 

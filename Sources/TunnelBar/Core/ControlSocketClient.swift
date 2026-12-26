@@ -44,7 +44,7 @@ struct ControlSocketClient: Sendable {
         ControlSocketPOSIX.configureSocketFD(fd, nonBlocking: false)
         let effectiveReadTimeout: Double
         if let readTimeoutSeconds {
-            effectiveReadTimeout = max(1.0, readTimeoutSeconds)
+            effectiveReadTimeout = max(0.25, readTimeoutSeconds)
         } else if case let .connect(_, wait, timeoutSeconds) = request, wait {
             effectiveReadTimeout = max(10.0, ControlSocketConstants.clampTimeout(timeoutSeconds) + 5.0)
         } else {
@@ -112,6 +112,7 @@ struct ControlSocketClient: Sendable {
 enum ControlCLICommand: Equatable, Sendable {
     case help
     case version
+    case launch(wait: Bool, timeoutSeconds: Double, jsonOutput: Bool)
     case request(ControlRequest, jsonOutput: Bool)
 }
 
@@ -127,29 +128,44 @@ struct ControlCLIOutput: Equatable, Sendable {
 }
 
 enum ControlCLI: Sendable {
+    static let defaultLaunchTimeoutSeconds: Double = 10.0
+
+    private static let passwordRejectionMessage =
+        "Passwords cannot be passed via CLI. Configure password authentication in TunnelBar Settings."
+    private static let remoteForwardRejectionMessage =
+        "Remote forwarding (-R) is not supported."
+
     static let usageText = """
     Usage:
+      tunnelbar launch [--wait | --no-wait] [--timeout <1-60>] [--json]
       tunnelbar list [--group <name>] [--json]
-      tunnelbar status [<name|uuid>] [--group <name>] [--json]
+      tunnelbar status [<name|uuid>] [--group <name>] [--diagnostics] [--json]
       tunnelbar connect <name|uuid> [--wait] [--timeout <sec>] [--json]
       tunnelbar connect --group <name> [--wait] [--timeout <sec>] [--json]
       tunnelbar connect --all [--wait] [--timeout <sec>] [--json]
       tunnelbar disconnect <name|uuid> [--json]
       tunnelbar disconnect --group <name> [--json]
       tunnelbar disconnect --all [--json]
+      tunnelbar add [--name <name>] [--group <name>] [--host <host>] [--user <user>] [--ssh-port <1-65535>] [--key <path>] (-L|--local <spec>)... (-D|--dynamic <spec>)... [--from-ssh <cmd>] [--auto-connect | --no-auto-connect] [--auto-reconnect <inherit|on|off>] [--probe-quality <inherit|on|off>] [--dry-run] [--json]
+      tunnelbar update <name|uuid> [--name <name>] [--group <name> | --clear-group] [--host <host>] [--user <user> | --clear-user] [--ssh-port <1-65535> | --clear-ssh-port] [--key <path> | --clear-key] [(-L|--local <spec> | -D|--dynamic <spec>)...] [--auto-connect | --no-auto-connect] [--auto-reconnect <inherit|on|off>] [--probe-quality <inherit|on|off>] [--dry-run] [--json]
+      tunnelbar delete <name|uuid> [--dry-run] [--json]
       tunnelbar --version
       tunnelbar --help
 
     Options:
-      --group <name>     Target all tunnels in the named group
-      --all              Target all configured tunnels
-      --wait             Wait until targeted tunnels reach connected or failed state
-      --timeout <sec>    Wait timeout in seconds (1-60, default 15; used with --wait)
+      --group <name>     Filter/target group (or set tunnel group in add/update)
+      --all              Target all configured tunnels (connect/disconnect only)
+      --wait             Wait until app/tunnels become ready (default for launch)
+      --no-wait          Return immediately after launching TunnelBar.app
+      --timeout <sec>    Wait timeout in seconds (1-60; default 10 for launch, 15 for connect)
+      --diagnostics      Include linkQuality and sanitized recentStderr tail in status
+      --dry-run          Validate and preview add/update/delete without mutating state
+      --from-ssh <cmd>   Import host, user, port, key, and -L/-D rules from an ssh command
       --json             Emit deterministic single-line JSON output
 
     Exit codes:
       0  Command succeeded
-      1  Tunnel failure, timeout, not found, ambiguous target, or unauthorized
+      1  Tunnel failure, timeout, not found, ambiguous target, unauthorized, read-only config, or invalid config
       2  TunnelBar is not running or CLI arguments are invalid
     """
 
@@ -167,6 +183,8 @@ enum ControlCLI: Sendable {
             return .success(.help)
         case "--version":
             return .success(.version)
+        case "launch":
+            return parseLaunch(rest)
         case "list":
             return parseList(rest)
         case "status":
@@ -175,6 +193,12 @@ enum ControlCLI: Sendable {
             return parseConnect(rest)
         case "disconnect":
             return parseDisconnect(rest)
+        case "add":
+            return parseAdd(rest)
+        case "update":
+            return parseUpdate(rest)
+        case "delete":
+            return parseDelete(rest)
         default:
             return .failure(
                 ControlCLIParseError(
@@ -190,7 +214,7 @@ enum ControlCLI: Sendable {
         switch response.error {
         case .appNotRunning, .invalidRequest:
             return 2
-        case .notFound, .ambiguousTarget, .timeout, .tunnelFailed, .unauthorized, .none:
+        case .notFound, .ambiguousTarget, .timeout, .tunnelFailed, .unauthorized, .readOnlyConfig, .invalidConfiguration, .none:
             return 1
         }
     }
@@ -207,7 +231,11 @@ enum ControlCLI: Sendable {
         var stderr = ""
 
         if !response.tunnels.isEmpty {
-            stdout = renderTable(response.tunnels)
+            if response.ok, let message = response.message, !message.isEmpty {
+                stdout = message + "\n" + renderTable(response.tunnels)
+            } else {
+                stdout = renderTable(response.tunnels)
+            }
         } else if response.ok {
             stdout = (response.message ?? "No tunnels configured.") + "\n"
         }
@@ -219,10 +247,62 @@ enum ControlCLI: Sendable {
         return (stdout, stderr)
     }
 
+    static func resolveAppBundleURL(
+        executableURL: URL? = Bundle.main.executableURL,
+        fallbackBundleURL: URL = URL(fileURLWithPath: "/Applications/TunnelBar.app", isDirectory: true),
+        fileManager: FileManager = .default
+    ) -> URL? {
+        if let execURL = executableURL?.resolvingSymlinksInPath() {
+            var cursor = execURL.deletingLastPathComponent()
+            for _ in 0..<4 {
+                if cursor.pathExtension == "app" {
+                    var isDir: ObjCBool = false
+                    if fileManager.fileExists(atPath: cursor.path, isDirectory: &isDir), isDir.boolValue {
+                        return cursor
+                    }
+                }
+                let parent = cursor.deletingLastPathComponent()
+                if parent == cursor { break }
+                cursor = parent
+            }
+        }
+        var isDir: ObjCBool = false
+        if fileManager.fileExists(atPath: fallbackBundleURL.path, isDirectory: &isDir), isDir.boolValue {
+            return fallbackBundleURL
+        }
+        return nil
+    }
+
+    static func defaultLaunchAppBundle(at bundleURL: URL) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-g", "-a", bundleURL.path]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return false
+        }
+        let deadline = Date().addingTimeInterval(5.0)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if process.isRunning {
+            process.terminate()
+            return false
+        }
+        return process.terminationStatus == 0
+    }
+
     static func execute(
         arguments: [String],
         socketURL: URL = ControlSocketConstants.defaultSocketURL,
-        versionProvider: () -> String = { AppIdentity.appVersionString }
+        versionProvider: () -> String = { AppIdentity.appVersionString },
+        appBundleURLProvider: () -> URL? = { resolveAppBundleURL() },
+        appLauncher: (URL) -> Bool = { defaultLaunchAppBundle(at: $0) },
+        pollIntervalSeconds: Double = 0.05
     ) -> ControlCLIOutput? {
         guard let parsed = parse(arguments: arguments) else {
             return nil
@@ -242,16 +322,93 @@ enum ControlCLI: Sendable {
             }
             return ControlCLIOutput(exitCode: 2, stdout: "", stderr: "Error: \(error.message)\n")
 
+        case let .success(.launch(wait, timeoutSeconds, jsonOutput)):
+            let response = executeLaunch(
+                socketURL: socketURL,
+                wait: wait,
+                timeoutSeconds: timeoutSeconds,
+                appBundleURLProvider: appBundleURLProvider,
+                appLauncher: appLauncher,
+                pollIntervalSeconds: pollIntervalSeconds
+            )
+            return renderOutput(response, jsonOutput: jsonOutput)
+
         case let .success(.request(request, jsonOutput)):
             let client = ControlSocketClient(socketURL: socketURL)
             let response = client.send(request)
-            let code = exitCode(for: response)
-            if jsonOutput {
-                return ControlCLIOutput(exitCode: code, stdout: formatJSON(response), stderr: "")
-            }
-            let rendered = formatHuman(response)
-            return ControlCLIOutput(exitCode: code, stdout: rendered.stdout, stderr: rendered.stderr)
+            return renderOutput(response, jsonOutput: jsonOutput)
         }
+    }
+
+    private static func renderOutput(_ response: ControlResponse, jsonOutput: Bool) -> ControlCLIOutput {
+        let code = exitCode(for: response)
+        if jsonOutput {
+            return ControlCLIOutput(exitCode: code, stdout: formatJSON(response), stderr: "")
+        }
+        let rendered = formatHuman(response)
+        return ControlCLIOutput(exitCode: code, stdout: rendered.stdout, stderr: rendered.stderr)
+    }
+
+    private static func executeLaunch(
+        socketURL: URL,
+        wait: Bool,
+        timeoutSeconds: Double,
+        appBundleURLProvider: () -> URL?,
+        appLauncher: (URL) -> Bool,
+        pollIntervalSeconds: Double
+    ) -> ControlResponse {
+        let client = ControlSocketClient(socketURL: socketURL)
+        let initialProbe = client.send(.list(target: nil), readTimeoutSeconds: 1.5)
+        if initialProbe.ok {
+            return ControlResponse.success(message: "TunnelBar is already running.")
+        }
+        if initialProbe.error == .unauthorized {
+            return initialProbe
+        }
+
+        guard let bundleURL = appBundleURLProvider() else {
+            return ControlResponse.failure(
+                .appNotRunning,
+                message: "TunnelBar.app could not be found. Install TunnelBar in /Applications or launch it manually."
+            )
+        }
+
+        guard appLauncher(bundleURL) else {
+            return ControlResponse.failure(
+                .appNotRunning,
+                message: "Failed to launch TunnelBar at \(bundleURL.path)."
+            )
+        }
+
+        guard wait else {
+            return ControlResponse.success(message: "Launched TunnelBar.")
+        }
+
+        let clampedTimeout = ControlSocketConstants.clampTimeout(timeoutSeconds)
+        let deadline = Date().addingTimeInterval(clampedTimeout)
+        let interval = max(0.005, pollIntervalSeconds)
+
+        while true {
+            let remaining = deadline.timeIntervalSinceNow
+            let probe = client.send(.list(target: nil), readTimeoutSeconds: min(1.5, max(0.25, remaining)))
+            if probe.ok {
+                return ControlResponse.success(message: "TunnelBar is running.")
+            }
+            if probe.error == .unauthorized {
+                return probe
+            }
+            let afterProbeRemaining = deadline.timeIntervalSinceNow
+            if afterProbeRemaining <= 0 {
+                break
+            }
+            Thread.sleep(forTimeInterval: min(interval, afterProbeRemaining))
+        }
+
+        let label = formatMetric(clampedTimeout)
+        return ControlResponse.failure(
+            .timeout,
+            message: "Timed out after \(label)s waiting for TunnelBar to become ready."
+        )
     }
 
     @discardableResult
@@ -269,6 +426,64 @@ enum ControlCLI: Sendable {
             try? ConfigFileIO.writeAll(Data(output.stderr.utf8), to: STDERR_FILENO)
         }
         Darwin.exit(output.exitCode)
+    }
+
+    private static func parseLaunch(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
+        let wantsJSON = args.contains("--json")
+        var jsonOutput = false
+        var explicitWait: Bool?
+        var timeoutSeconds = defaultLaunchTimeoutSeconds
+        var i = 0
+
+        while i < args.count {
+            let arg = args[i]
+            switch arg {
+            case "-h", "--help":
+                return .success(.help)
+            case "--json":
+                jsonOutput = true
+                i += 1
+            case "--wait":
+                if explicitWait == false {
+                    return .failure(ControlCLIParseError(message: "Specify either --wait or --no-wait, not both.", jsonOutput: wantsJSON))
+                }
+                explicitWait = true
+                i += 1
+            case "--no-wait":
+                if explicitWait == true {
+                    return .failure(ControlCLIParseError(message: "Specify either --wait or --no-wait, not both.", jsonOutput: wantsJSON))
+                }
+                explicitWait = false
+                i += 1
+            case "--timeout":
+                guard i + 1 < args.count else {
+                    return .failure(ControlCLIParseError(message: "--timeout requires a positive number of seconds.", jsonOutput: wantsJSON))
+                }
+                guard let parsedTimeout = parsePositiveSeconds(args[i + 1]) else {
+                    return .failure(ControlCLIParseError(message: "Invalid --timeout value '\(args[i + 1])'.", jsonOutput: wantsJSON))
+                }
+                timeoutSeconds = ControlSocketConstants.clampTimeout(parsedTimeout)
+                i += 2
+            default:
+                if let value = extractEqualsOption(arg, prefix: "--timeout=") {
+                    guard let parsedTimeout = parsePositiveSeconds(value) else {
+                        return .failure(ControlCLIParseError(message: "Invalid --timeout value '\(value)'.", jsonOutput: wantsJSON))
+                    }
+                    timeoutSeconds = ControlSocketConstants.clampTimeout(parsedTimeout)
+                    i += 1
+                } else if arg.hasPrefix("-") {
+                    return .failure(ControlCLIParseError(message: "Unknown option '\(arg)' for 'launch'.", jsonOutput: wantsJSON))
+                } else {
+                    return .failure(ControlCLIParseError(message: "Unexpected argument '\(arg)' for 'launch'.", jsonOutput: wantsJSON))
+                }
+            }
+        }
+
+        return .success(.launch(
+            wait: explicitWait ?? true,
+            timeoutSeconds: timeoutSeconds,
+            jsonOutput: jsonOutput
+        ))
     }
 
     private static func parseList(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
@@ -322,6 +537,7 @@ enum ControlCLI: Sendable {
     private static func parseStatus(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
         let wantsJSON = args.contains("--json")
         var jsonOutput = false
+        var includeDiagnostics = false
         var groupName: String?
         var positional: String?
         var endOfOptions = false
@@ -335,6 +551,10 @@ enum ControlCLI: Sendable {
                     return .success(.help)
                 case "--json":
                     jsonOutput = true
+                    i += 1
+                    continue
+                case "--diagnostics":
+                    includeDiagnostics = true
                     i += 1
                     continue
                 case "--":
@@ -398,7 +618,7 @@ enum ControlCLI: Sendable {
             target = nil
         }
 
-        return .success(.request(.status(target: target), jsonOutput: jsonOutput))
+        return .success(.request(.status(target: target, includeDiagnostics: includeDiagnostics), jsonOutput: jsonOutput))
     }
 
     private static func parseConnect(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
@@ -587,6 +807,554 @@ enum ControlCLI: Sendable {
         }
     }
 
+    private static func splitFlagToken(_ arg: String) -> (flag: String, inlineValue: String?) {
+        if arg.hasPrefix("--"), let eqIdx = arg.firstIndex(of: "=") {
+            return (String(arg[..<eqIdx]), String(arg[arg.index(after: eqIdx)...]))
+        }
+        if arg.hasPrefix("-L"), arg.count > 2 {
+            return ("-L", String(arg.dropFirst(2)))
+        }
+        if arg.hasPrefix("-D"), arg.count > 2 {
+            return ("-D", String(arg.dropFirst(2)))
+        }
+        return (arg, nil)
+    }
+
+    private static func parseAdd(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
+        let wantsJSON = args.contains("--json")
+        var jsonOutput = false
+        var dryRun = false
+        var name: String?
+        var group: String?
+        var host: String?
+        var user: String?
+        var sshPort: Int?
+        var sshKeyPath: String?
+        var fromSSHCommand: String?
+        var explicitForwards: [ControlForwardSpec] = []
+        var autoConnect: Bool?
+        var autoReconnect: ControlOptionalPatch<Bool> = .unchanged
+        var probeQuality: ControlOptionalPatch<Bool> = .unchanged
+        var i = 0
+
+        func fail(_ message: String) -> Result<ControlCLICommand, ControlCLIParseError> {
+            .failure(ControlCLIParseError(message: message, jsonOutput: wantsJSON))
+        }
+
+        func takeValue(inline: String?) -> String? {
+            if let inline {
+                i += 1
+                return inline
+            }
+            guard i + 1 < args.count else { return nil }
+            let val = args[i + 1]
+            i += 2
+            return val
+        }
+
+        while i < args.count {
+            let arg = args[i]
+            if isForbiddenPasswordOption(arg) {
+                return fail(passwordRejectionMessage)
+            }
+            if isForbiddenRemoteForwardOption(arg) {
+                return fail(remoteForwardRejectionMessage)
+            }
+
+            let (flag, inlineValue) = splitFlagToken(arg)
+            switch flag {
+            case "-h" where inlineValue == nil, "--help" where inlineValue == nil:
+                return .success(.help)
+            case "--json" where inlineValue == nil:
+                jsonOutput = true
+                i += 1
+            case "--dry-run" where inlineValue == nil:
+                dryRun = true
+                i += 1
+            case "--auto-connect" where inlineValue == nil:
+                if autoConnect == false {
+                    return fail("Specify either --auto-connect or --no-auto-connect, not both.")
+                }
+                autoConnect = true
+                i += 1
+            case "--no-auto-connect" where inlineValue == nil:
+                if autoConnect == true {
+                    return fail("Specify either --auto-connect or --no-auto-connect, not both.")
+                }
+                autoConnect = false
+                i += 1
+            case "--name":
+                guard let raw = takeValue(inline: inlineValue) else { return fail("--name requires a value.") }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return fail("--name cannot be empty.") }
+                guard name == nil else { return fail("--name may only be specified once.") }
+                name = trimmed
+            case "--group":
+                guard let raw = takeValue(inline: inlineValue) else { return fail("--group requires a group name.") }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return fail("--group cannot be empty.") }
+                guard group == nil else { return fail("--group may only be specified once.") }
+                group = trimmed
+            case "--host":
+                guard let raw = takeValue(inline: inlineValue) else { return fail("--host requires a hostname or SSH alias.") }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return fail("--host cannot be empty.") }
+                guard host == nil else { return fail("--host may only be specified once.") }
+                host = trimmed
+            case "--user":
+                guard let raw = takeValue(inline: inlineValue) else { return fail("--user requires a username.") }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return fail("--user cannot be empty.") }
+                guard user == nil else { return fail("--user may only be specified once.") }
+                user = trimmed
+            case "--ssh-port":
+                guard let raw = takeValue(inline: inlineValue) else { return fail("--ssh-port requires a port between 1 and 65535.") }
+                guard let parsed = parsePortNumber(raw) else {
+                    return fail("Invalid --ssh-port value '\(raw)'; expected an integer between 1 and 65535.")
+                }
+                guard sshPort == nil else { return fail("--ssh-port may only be specified once.") }
+                sshPort = parsed
+            case "--key":
+                guard let raw = takeValue(inline: inlineValue) else { return fail("--key requires a file path.") }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return fail("--key cannot be empty.") }
+                guard sshKeyPath == nil else { return fail("--key may only be specified once.") }
+                sshKeyPath = trimmed
+            case "--from-ssh":
+                guard let raw = takeValue(inline: inlineValue) else { return fail("--from-ssh requires an ssh command string.") }
+                guard fromSSHCommand == nil else { return fail("--from-ssh may only be specified once.") }
+                fromSSHCommand = raw
+            case "-L", "--local":
+                guard let spec = takeValue(inline: inlineValue) else { return fail("\(flag) requires a local forward specification.") }
+                switch parseLocalForwardSpec(spec, wantsJSON: wantsJSON) {
+                case let .success(parsed): explicitForwards.append(parsed)
+                case let .failure(err): return .failure(err)
+                }
+            case "-D", "--dynamic":
+                guard let spec = takeValue(inline: inlineValue) else { return fail("\(flag) requires a dynamic forward port.") }
+                switch parseDynamicForwardSpec(spec, wantsJSON: wantsJSON) {
+                case let .success(parsed): explicitForwards.append(parsed)
+                case let .failure(err): return .failure(err)
+                }
+            case "--auto-reconnect":
+                guard let raw = takeValue(inline: inlineValue) else {
+                    return fail("--auto-reconnect requires inherit, on, or off.")
+                }
+                guard let parsed = parseTriState(raw) else {
+                    return fail("Invalid --auto-reconnect value '\(raw)'; expected inherit, on, or off.")
+                }
+                guard !autoReconnect.isChanged else { return fail("--auto-reconnect may only be specified once.") }
+                autoReconnect = parsed
+            case "--probe-quality":
+                guard let raw = takeValue(inline: inlineValue) else {
+                    return fail("--probe-quality requires inherit, on, or off.")
+                }
+                guard let parsed = parseTriState(raw) else {
+                    return fail("Invalid --probe-quality value '\(raw)'; expected inherit, on, or off.")
+                }
+                guard !probeQuality.isChanged else { return fail("--probe-quality may only be specified once.") }
+                probeQuality = parsed
+            default:
+                if arg.hasPrefix("-") {
+                    return fail("Unknown option '\(arg)' for 'add'.")
+                }
+                return fail("Unexpected positional argument '\(arg)' for 'add'.")
+            }
+        }
+
+        var imported: ParsedSSHImport?
+        if let fromSSHCommand {
+            switch SSHConfigImporter.parseCommand(fromSSHCommand) {
+            case let .success(parsed):
+                imported = parsed
+            case let .failure(error):
+                return fail(describeSSHImportError(error, context: "--from-ssh"))
+            }
+        }
+
+        let resolvedHost = host ?? imported?.host ?? ""
+        guard !resolvedHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return fail("'add' requires --host <host> or --from-ssh <cmd>.")
+        }
+
+        let importedForwards = imported?.rules.compactMap(ControlForwardSpec.from) ?? []
+        let allForwards = importedForwards + explicitForwards
+        guard !allForwards.isEmpty else {
+            return fail("'add' requires at least one -L/--local, -D/--dynamic, or --from-ssh forwarding rule.")
+        }
+
+        let spec = ControlTunnelCreateSpec(
+            name: name ?? "",
+            group: group ?? "",
+            host: resolvedHost,
+            sshPort: sshPort ?? imported?.sshPort,
+            user: user ?? imported?.user ?? "",
+            sshKeyPath: sshKeyPath ?? imported?.sshKeyPath ?? "",
+            forwards: allForwards,
+            enabled: autoConnect ?? false,
+            autoReconnect: autoReconnect.applied(to: nil),
+            probeConnectionQuality: probeQuality.applied(to: nil)
+        )
+        return .success(.request(.add(spec: spec, dryRun: dryRun), jsonOutput: jsonOutput))
+    }
+
+    private static func parseUpdate(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
+        let wantsJSON = args.contains("--json")
+        var jsonOutput = false
+        var dryRun = false
+        var positional: String?
+        var endOfOptions = false
+        var patch = ControlTunnelUpdatePatch()
+        var explicitForwards: [ControlForwardSpec] = []
+        var groupSet = false
+        var groupCleared = false
+        var userSet = false
+        var userCleared = false
+        var sshPortSet = false
+        var sshPortCleared = false
+        var keySet = false
+        var keyCleared = false
+        var autoConnect: Bool?
+        var i = 0
+
+        func fail(_ message: String) -> Result<ControlCLICommand, ControlCLIParseError> {
+            .failure(ControlCLIParseError(message: message, jsonOutput: wantsJSON))
+        }
+
+        func takeValue(inline: String?) -> String? {
+            if let inline {
+                i += 1
+                return inline
+            }
+            guard i + 1 < args.count else { return nil }
+            let val = args[i + 1]
+            i += 2
+            return val
+        }
+
+        while i < args.count {
+            let arg = args[i]
+            if !endOfOptions {
+                if isForbiddenPasswordOption(arg) {
+                    return fail(passwordRejectionMessage)
+                }
+                if isForbiddenRemoteForwardOption(arg) {
+                    return fail(remoteForwardRejectionMessage)
+                }
+
+                let (flag, inlineValue) = splitFlagToken(arg)
+                switch flag {
+                case "-h" where inlineValue == nil, "--help" where inlineValue == nil:
+                    return .success(.help)
+                case "--" where inlineValue == nil:
+                    endOfOptions = true
+                    i += 1
+                    continue
+                case "--all" where inlineValue == nil:
+                    return fail("'update' only supports a single tunnel target; --all is not allowed.")
+                case "--json" where inlineValue == nil:
+                    jsonOutput = true
+                    i += 1
+                    continue
+                case "--dry-run" where inlineValue == nil:
+                    dryRun = true
+                    i += 1
+                    continue
+                case "--auto-connect" where inlineValue == nil:
+                    if autoConnect == false {
+                        return fail("Specify either --auto-connect or --no-auto-connect, not both.")
+                    }
+                    autoConnect = true
+                    patch.enabled = true
+                    i += 1
+                    continue
+                case "--no-auto-connect" where inlineValue == nil:
+                    if autoConnect == true {
+                        return fail("Specify either --auto-connect or --no-auto-connect, not both.")
+                    }
+                    autoConnect = false
+                    patch.enabled = false
+                    i += 1
+                    continue
+                case "--name":
+                    guard let raw = takeValue(inline: inlineValue) else { return fail("--name requires a value.") }
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return fail("--name cannot be empty.") }
+                    guard patch.name == nil else { return fail("--name may only be specified once.") }
+                    patch.name = trimmed
+                    continue
+                case "--group":
+                    guard !groupCleared else { return fail("Specify either --group or --clear-group, not both.") }
+                    guard let raw = takeValue(inline: inlineValue) else { return fail("--group requires a group name.") }
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return fail("--group cannot be empty; use --clear-group to unset.") }
+                    guard !groupSet else { return fail("--group may only be specified once.") }
+                    groupSet = true
+                    patch.group = trimmed
+                    continue
+                case "--clear-group" where inlineValue == nil:
+                    guard !groupSet else { return fail("Specify either --group or --clear-group, not both.") }
+                    groupCleared = true
+                    patch.group = ""
+                    i += 1
+                    continue
+                case "--host":
+                    guard let raw = takeValue(inline: inlineValue) else { return fail("--host requires a hostname or SSH alias.") }
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return fail("--host cannot be empty.") }
+                    guard patch.host == nil else { return fail("--host may only be specified once.") }
+                    patch.host = trimmed
+                    continue
+                case "--user":
+                    guard !userCleared else { return fail("Specify either --user or --clear-user, not both.") }
+                    guard let raw = takeValue(inline: inlineValue) else { return fail("--user requires a username.") }
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return fail("--user cannot be empty; use --clear-user to unset.") }
+                    guard !userSet else { return fail("--user may only be specified once.") }
+                    userSet = true
+                    patch.user = trimmed
+                    continue
+                case "--clear-user" where inlineValue == nil:
+                    guard !userSet else { return fail("Specify either --user or --clear-user, not both.") }
+                    userCleared = true
+                    patch.user = ""
+                    i += 1
+                    continue
+                case "--ssh-port":
+                    guard !sshPortCleared else { return fail("Specify either --ssh-port or --clear-ssh-port, not both.") }
+                    guard let raw = takeValue(inline: inlineValue) else { return fail("--ssh-port requires a port between 1 and 65535.") }
+                    guard let parsed = parsePortNumber(raw) else {
+                        return fail("Invalid --ssh-port value '\(raw)'; expected an integer between 1 and 65535.")
+                    }
+                    guard !sshPortSet else { return fail("--ssh-port may only be specified once.") }
+                    sshPortSet = true
+                    patch.sshPort = .set(parsed)
+                    continue
+                case "--clear-ssh-port" where inlineValue == nil:
+                    guard !sshPortSet else { return fail("Specify either --ssh-port or --clear-ssh-port, not both.") }
+                    sshPortCleared = true
+                    patch.sshPort = .clear
+                    i += 1
+                    continue
+                case "--key":
+                    guard !keyCleared else { return fail("Specify either --key or --clear-key, not both.") }
+                    guard let raw = takeValue(inline: inlineValue) else { return fail("--key requires a file path.") }
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return fail("--key cannot be empty; use --clear-key to unset.") }
+                    guard !keySet else { return fail("--key may only be specified once.") }
+                    keySet = true
+                    patch.sshKeyPath = trimmed
+                    continue
+                case "--clear-key" where inlineValue == nil:
+                    guard !keySet else { return fail("Specify either --key or --clear-key, not both.") }
+                    keyCleared = true
+                    patch.sshKeyPath = ""
+                    i += 1
+                    continue
+                case "-L", "--local":
+                    guard let spec = takeValue(inline: inlineValue) else { return fail("\(flag) requires a local forward specification.") }
+                    switch parseLocalForwardSpec(spec, wantsJSON: wantsJSON) {
+                    case let .success(parsed): explicitForwards.append(parsed)
+                    case let .failure(err): return .failure(err)
+                    }
+                    continue
+                case "-D", "--dynamic":
+                    guard let spec = takeValue(inline: inlineValue) else { return fail("\(flag) requires a dynamic forward port.") }
+                    switch parseDynamicForwardSpec(spec, wantsJSON: wantsJSON) {
+                    case let .success(parsed): explicitForwards.append(parsed)
+                    case let .failure(err): return .failure(err)
+                    }
+                    continue
+                case "--auto-reconnect":
+                    guard let raw = takeValue(inline: inlineValue) else {
+                        return fail("--auto-reconnect requires inherit, on, or off.")
+                    }
+                    guard let parsed = parseTriState(raw) else {
+                        return fail("Invalid --auto-reconnect value '\(raw)'; expected inherit, on, or off.")
+                    }
+                    guard !patch.autoReconnect.isChanged else { return fail("--auto-reconnect may only be specified once.") }
+                    patch.autoReconnect = parsed
+                    continue
+                case "--probe-quality":
+                    guard let raw = takeValue(inline: inlineValue) else {
+                        return fail("--probe-quality requires inherit, on, or off.")
+                    }
+                    guard let parsed = parseTriState(raw) else {
+                        return fail("Invalid --probe-quality value '\(raw)'; expected inherit, on, or off.")
+                    }
+                    guard !patch.probeConnectionQuality.isChanged else { return fail("--probe-quality may only be specified once.") }
+                    patch.probeConnectionQuality = parsed
+                    continue
+                default:
+                    if arg.hasPrefix("-") {
+                        return fail("Unknown option '\(arg)' for 'update'.")
+                    }
+                }
+            }
+
+            if positional != nil {
+                return fail("Unexpected extra target '\(arg)' for 'update'.")
+            }
+            positional = arg
+            i += 1
+        }
+
+        if !explicitForwards.isEmpty {
+            patch.forwards = explicitForwards
+        }
+
+        guard let rawTarget = positional?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTarget.isEmpty else {
+            return fail("'update' requires a tunnel <name|uuid>.")
+        }
+        guard !patch.isEmpty else {
+            return fail("'update' requires at least one field option to modify.")
+        }
+
+        return .success(.request(.update(target: .tunnel(rawTarget), patch: patch, dryRun: dryRun), jsonOutput: jsonOutput))
+    }
+
+    private static func parseDelete(_ args: [String]) -> Result<ControlCLICommand, ControlCLIParseError> {
+        let wantsJSON = args.contains("--json")
+        var jsonOutput = false
+        var dryRun = false
+        var positional: String?
+        var endOfOptions = false
+        var i = 0
+
+        func fail(_ message: String) -> Result<ControlCLICommand, ControlCLIParseError> {
+            .failure(ControlCLIParseError(message: message, jsonOutput: wantsJSON))
+        }
+
+        while i < args.count {
+            let arg = args[i]
+            if !endOfOptions {
+                switch arg {
+                case "-h", "--help":
+                    return .success(.help)
+                case "--":
+                    endOfOptions = true
+                    i += 1
+                    continue
+                case "--json":
+                    jsonOutput = true
+                    i += 1
+                    continue
+                case "--dry-run":
+                    dryRun = true
+                    i += 1
+                    continue
+                case "--all", "--group":
+                    return fail("'delete' only supports a single tunnel target; --all and --group are not allowed.")
+                default:
+                    if arg.hasPrefix("--group=") {
+                        return fail("'delete' only supports a single tunnel target; --all and --group are not allowed.")
+                    }
+                    if arg.hasPrefix("-") {
+                        return fail("Unknown option '\(arg)' for 'delete'.")
+                    }
+                }
+            }
+
+            if positional != nil {
+                return fail("Unexpected extra target '\(arg)' for 'delete'.")
+            }
+            positional = arg
+            i += 1
+        }
+
+        guard let rawTarget = positional?.trimmingCharacters(in: .whitespacesAndNewlines), !rawTarget.isEmpty else {
+            return fail("'delete' requires a tunnel <name|uuid>.")
+        }
+
+        return .success(.request(.delete(target: .tunnel(rawTarget), dryRun: dryRun), jsonOutput: jsonOutput))
+    }
+
+    private static func isForbiddenPasswordOption(_ arg: String) -> Bool {
+        arg == "--password"
+            || arg.hasPrefix("--password=")
+            || arg == "--passwd"
+            || arg.hasPrefix("--passwd=")
+    }
+
+    private static func isForbiddenRemoteForwardOption(_ arg: String) -> Bool {
+        arg == "-R"
+            || (arg.hasPrefix("-R") && arg.count > 2)
+            || arg == "--remote"
+            || arg.hasPrefix("--remote=")
+    }
+
+    private static func parseLocalForwardSpec(_ spec: String, wantsJSON: Bool) -> Result<ControlForwardSpec, ControlCLIParseError> {
+        switch SSHConfigImporter.parseLocalForwardFlag(spec) {
+        case let .success(rule):
+            guard let forward = ControlForwardSpec.from(rule) else {
+                return .failure(ControlCLIParseError(message: remoteForwardRejectionMessage, jsonOutput: wantsJSON))
+            }
+            return .success(forward)
+        case let .failure(error):
+            return .failure(ControlCLIParseError(
+                message: describeSSHImportError(error, context: "-L/--local"),
+                jsonOutput: wantsJSON
+            ))
+        }
+    }
+
+    private static func parseDynamicForwardSpec(_ spec: String, wantsJSON: Bool) -> Result<ControlForwardSpec, ControlCLIParseError> {
+        switch SSHConfigImporter.parseDynamicForwardFlag(spec) {
+        case let .success(rule):
+            guard let forward = ControlForwardSpec.from(rule) else {
+                return .failure(ControlCLIParseError(message: remoteForwardRejectionMessage, jsonOutput: wantsJSON))
+            }
+            return .success(forward)
+        case let .failure(error):
+            return .failure(ControlCLIParseError(
+                message: describeSSHImportError(error, context: "-D/--dynamic"),
+                jsonOutput: wantsJSON
+            ))
+        }
+    }
+
+    private static func describeSSHImportError(_ error: SSHImportError, context: String) -> String {
+        switch error {
+        case .emptyInput:
+            "\(context) cannot be empty."
+        case .unterminatedQuote:
+            "\(context) contains an unterminated quote."
+        case .remoteForwardUnsupported:
+            remoteForwardRejectionMessage
+        case .missingHost:
+            "\(context) is missing a destination SSH host."
+        case .missingForwards:
+            "\(context) must include at least one -L or -D forwarding rule."
+        case let .invalidForwardSpec(spec):
+            "Invalid forward specification '\(spec)'."
+        case let .invalidPort(raw):
+            "Invalid port '\(raw)'; expected an integer between 1 and 65535."
+        case .invalidTargetSyntax:
+            "\(context) contains invalid SSH target or option syntax."
+        case let .missingOptionArgument(flag):
+            "\(context) is missing an argument for '\(flag)'."
+        }
+    }
+
+    private static func parsePortNumber(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let port = Int(trimmed),
+              (1...65_535).contains(port)
+        else { return nil }
+        return port
+    }
+
+    private static func parseTriState(_ raw: String) -> ControlOptionalPatch<Bool>? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "inherit": .clear
+        case "on": .set(true)
+        case "off": .set(false)
+        default: nil
+        }
+    }
+
     private static func resolveRequiredTarget(
         command: String,
         targetAll: Bool,
@@ -682,7 +1450,35 @@ enum ControlCLI: Sendable {
             if let warning = tunnel.warning {
                 lines.append("  warning: \(warning)")
             }
+            if let quality = tunnel.linkQuality {
+                lines.append("  link: \(formatLinkQuality(quality))")
+            }
+            if let stderrLines = tunnel.recentStderr, !stderrLines.isEmpty {
+                lines.append("  stderr:")
+                for stderrLine in stderrLines {
+                    lines.append("    \(stderrLine)")
+                }
+            }
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    private static func formatLinkQuality(_ quality: ControlLinkQualitySummary) -> String {
+        let lossText = formatMetric(quality.packetLossPercent)
+        if let rtt = quality.rttMs {
+            let rttText = formatMetric(rtt)
+            if let jitter = quality.jitterMs {
+                return "\(quality.grade) \(rttText) ms (jitter ±\(formatMetric(jitter)) ms, loss \(lossText)%)"
+            }
+            return "\(quality.grade) \(rttText) ms (loss \(lossText)%)"
+        }
+        return "\(quality.grade) (loss \(lossText)%)"
+    }
+
+    private static func formatMetric(_ value: Double) -> String {
+        if value.rounded() == value {
+            return String(Int(value))
+        }
+        return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), value)
     }
 }

@@ -119,6 +119,8 @@ final class ControlSocketServer: @unchecked Sendable {
     private let expectedUID: uid_t
     private let peerUIDResolver: @Sendable (Int32) -> uid_t?
     private let disconnectWaitSeconds: Double
+    private let fileExists: @Sendable (String) -> Bool
+    private let onMutation: (@MainActor @Sendable (ControlTunnelMutation) -> Void)?
     private let acceptQueue = DispatchQueue(label: AppIdentity.controlSocketAcceptQueueLabel, qos: .userInitiated)
     private let ioQueue = DispatchQueue(label: AppIdentity.controlSocketIOQueueLabel, qos: .userInitiated, attributes: .concurrent)
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -128,13 +130,17 @@ final class ControlSocketServer: @unchecked Sendable {
         socketURL: URL = ControlSocketConstants.defaultSocketURL,
         expectedUID: uid_t = Darwin.getuid(),
         peerUIDResolver: @escaping @Sendable (Int32) -> uid_t? = ControlSocketPeerAuth.peerEffectiveUID(for:),
-        disconnectWaitSeconds: Double = 3.0
+        disconnectWaitSeconds: Double = 3.0,
+        fileExists: @escaping @Sendable (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+        onMutation: (@MainActor @Sendable (ControlTunnelMutation) -> Void)? = nil
     ) {
         self.store = store
         self.socketURL = socketURL
         self.expectedUID = expectedUID
         self.peerUIDResolver = peerUIDResolver
         self.disconnectWaitSeconds = max(0.1, disconnectWaitSeconds)
+        self.fileExists = fileExists
+        self.onMutation = onMutation
     }
 
     deinit {
@@ -412,18 +418,20 @@ final class ControlSocketServer: @unchecked Sendable {
             let effectiveTarget = target ?? .all
             switch ControlTargetResolver.resolve(effectiveTarget, in: store.items) {
             case let .success(matches):
-                return ControlResponse.success(tunnels: matches.map(ControlTunnelStatus.from))
+                return ControlResponse.success(tunnels: matches.map { ControlTunnelStatus.from($0) })
             case .failure(.notFound):
                 return ControlResponse.success(tunnels: [])
             case let .failure(error):
                 return ControlResponse.failure(error.errorCode, message: error.message)
             }
 
-        case let .status(target):
+        case let .status(target, includeDiagnostics):
             let effectiveTarget = target ?? .all
             switch ControlTargetResolver.resolve(effectiveTarget, in: store.items) {
             case let .success(matches):
-                return ControlResponse.success(tunnels: matches.map(ControlTunnelStatus.from))
+                return ControlResponse.success(
+                    tunnels: matches.map { ControlTunnelStatus.from($0, includeDiagnostics: includeDiagnostics) }
+                )
             case let .failure(error):
                 return ControlResponse.failure(error.errorCode, message: error.message)
             }
@@ -438,7 +446,193 @@ final class ControlSocketServer: @unchecked Sendable {
 
         case let .disconnect(target):
             return await handleDisconnect(store: store, target: target)
+
+        case let .add(spec, dryRun):
+            return handleAdd(store: store, spec: spec, dryRun: dryRun)
+
+        case let .update(target, patch, dryRun):
+            return handleUpdate(store: store, target: target, patch: patch, dryRun: dryRun)
+
+        case let .delete(target, dryRun):
+            return await handleDelete(store: store, target: target, dryRun: dryRun)
         }
+    }
+
+    @MainActor
+    private func handleAdd(
+        store: TunnelStore,
+        spec: ControlTunnelCreateSpec,
+        dryRun: Bool
+    ) -> ControlResponse {
+        guard !store.configStore.isReadOnly else {
+            return ControlResponse.failure(
+                .readOnlyConfig,
+                message: "Configuration is read-only; resolve config recovery in TunnelBar Settings before modifying tunnels."
+            )
+        }
+
+        let candidate = spec.toTunnelConfig()
+        if let reason = SSHCommandBuilder.validate(
+            candidate,
+            siblings: store.items.map(\.config),
+            fileExists: fileExists
+        ) {
+            let detail = ControlFailureDetail.from(.invalidConfiguration(reason))
+            return ControlResponse.failure(.invalidConfiguration, message: detail.message)
+        }
+
+        if dryRun {
+            return ControlResponse.success(
+                tunnels: [ControlTunnelStatus.from(TunnelItem(config: candidate))],
+                message: "Dry run: tunnel would be added."
+            )
+        }
+
+        store.addTunnel(candidate)
+        onMutation?(.added(candidate.id))
+        let addedStatus = store.item(for: candidate.id).map { ControlTunnelStatus.from($0) }
+            ?? ControlTunnelStatus.from(TunnelItem(config: candidate))
+        let label = candidate.name.isEmpty ? candidate.id.uuidString : candidate.name
+        return ControlResponse.success(
+            tunnels: [addedStatus],
+            message: "Added tunnel '\(label)'."
+        )
+    }
+
+    @MainActor
+    private func handleUpdate(
+        store: TunnelStore,
+        target: ControlTarget,
+        patch: ControlTunnelUpdatePatch,
+        dryRun: Bool
+    ) -> ControlResponse {
+        guard !store.configStore.isReadOnly else {
+            return ControlResponse.failure(
+                .readOnlyConfig,
+                message: "Configuration is read-only; resolve config recovery in TunnelBar Settings before modifying tunnels."
+            )
+        }
+        guard case .tunnel = target else {
+            return ControlResponse.failure(.invalidRequest, message: "'update' requires a single tunnel name or UUID.")
+        }
+        guard !patch.isEmpty else {
+            return ControlResponse.failure(.invalidRequest, message: "No update fields specified.")
+        }
+
+        let item: TunnelItem
+        switch ControlTargetResolver.resolve(target, in: store.items) {
+        case let .success(matches):
+            guard let first = matches.first else {
+                return ControlResponse.failure(.notFound, message: "Tunnel not found.")
+            }
+            item = first
+        case let .failure(error):
+            return ControlResponse.failure(error.errorCode, message: error.message)
+        }
+
+        if item.config.authMethod == .password, patch.sshKeyPath != nil {
+            return ControlResponse.failure(
+                .invalidConfiguration,
+                message: "Cannot modify --key on a password-authenticated tunnel via CLI; switch authentication method in TunnelBar Settings."
+            )
+        }
+
+        let updated = patch.applied(to: item.config)
+        if let reason = SSHCommandBuilder.validate(
+            updated,
+            siblings: store.items.map(\.config),
+            fileExists: fileExists,
+            hasStoredPassword: { [credentialStore = store.credentialStore] in
+                credentialStore.hasPassword(for: $0)
+            }
+        ) {
+            let detail = ControlFailureDetail.from(.invalidConfiguration(reason))
+            return ControlResponse.failure(.invalidConfiguration, message: detail.message)
+        }
+
+        let connectionSpecChanged = updated.connectionIdentityChanged(comparedTo: item.config)
+        if dryRun {
+            let previewItem = TunnelItem(config: updated)
+            previewItem.setState(item.state)
+            previewItem.setWarning(item.warning)
+            let message = (connectionSpecChanged && item.state.isRunningOrPending)
+                ? "Dry run: tunnel would be updated and reconnected."
+                : "Dry run: tunnel would be updated."
+            return ControlResponse.success(
+                tunnels: [ControlTunnelStatus.from(previewItem)],
+                message: message
+            )
+        }
+
+        let willReconnect = connectionSpecChanged && (item.state.isRunningOrPending || item.activeProcess != nil)
+        if connectionSpecChanged {
+            store.applyConnectionUpdateAndReconnect(updated)
+        } else {
+            store.applyMetadataUpdate(updated, persist: true)
+        }
+        onMutation?(.updated(updated))
+
+        let updatedStatus = store.item(for: updated.id).map { ControlTunnelStatus.from($0) }
+            ?? ControlTunnelStatus.from(TunnelItem(config: updated))
+        let label = updated.name.isEmpty ? updated.id.uuidString : updated.name
+        let message = willReconnect
+            ? "Updated tunnel '\(label)' and triggered reconnect."
+            : "Updated tunnel '\(label)'."
+        return ControlResponse.success(
+            tunnels: [updatedStatus],
+            message: message
+        )
+    }
+
+    @MainActor
+    private func handleDelete(
+        store: TunnelStore,
+        target: ControlTarget,
+        dryRun: Bool
+    ) async -> ControlResponse {
+        guard !store.configStore.isReadOnly else {
+            return ControlResponse.failure(
+                .readOnlyConfig,
+                message: "Configuration is read-only; resolve config recovery in TunnelBar Settings before modifying tunnels."
+            )
+        }
+        guard case .tunnel = target else {
+            return ControlResponse.failure(.invalidRequest, message: "'delete' requires a single tunnel name or UUID.")
+        }
+
+        let item: TunnelItem
+        switch ControlTargetResolver.resolve(target, in: store.items) {
+        case let .success(matches):
+            guard let first = matches.first else {
+                return ControlResponse.failure(.notFound, message: "Tunnel not found.")
+            }
+            item = first
+        case let .failure(error):
+            return ControlResponse.failure(error.errorCode, message: error.message)
+        }
+
+        let currentStatus = ControlTunnelStatus.from(item)
+        if dryRun {
+            return ControlResponse.success(
+                tunnels: [currentStatus],
+                message: "Dry run: tunnel would be deleted."
+            )
+        }
+
+        let activeProcess = item.activeProcess
+        _ = store.deleteTunnel(id: item.id)
+        onMutation?(.deleted(item.id))
+
+        if let activeProcess, !activeProcess.hasExited {
+            let drainDuration = Duration.milliseconds(Int64((disconnectWaitSeconds * 1000.0).rounded()))
+            _ = await activeProcess.terminateAndDrain(timeout: drainDuration)
+        }
+
+        let label = currentStatus.name.isEmpty ? currentStatus.id : currentStatus.name
+        return ControlResponse.success(
+            tunnels: [currentStatus],
+            message: "Deleted tunnel '\(label)'."
+        )
     }
 
     @MainActor
@@ -593,7 +787,7 @@ final class ControlSocketServer: @unchecked Sendable {
 
     @MainActor
     private func snapshotStatuses(for targetIDs: [UUID], in store: TunnelStore) -> [ControlTunnelStatus] {
-        targetIDs.compactMap { store.item(for: $0).map(ControlTunnelStatus.from) }
+        targetIDs.compactMap { store.item(for: $0).map { ControlTunnelStatus.from($0) } }
     }
 
     @MainActor

@@ -855,6 +855,29 @@ final class TunnelWorkspaceModel {
         if selectedTunnelID == id { selectedTunnelID = nextSelection ?? stagedNewDraft?.id }
     }
 
+    func syncExternalAdd(id: UUID) {
+        invalidateFreePortSuggestions()
+        ensureValidSelection()
+    }
+
+    func syncExternalUpdate(config: TunnelConfig) {
+        pendingNameSaveTasks.removeValue(forKey: config.id)?.cancel()
+        pendingNameSaveIDs.remove(config.id)
+        drafts.removeValue(forKey: config.id)
+        passwordCache.removeValue(forKey: config.id)
+        invalidateFreePortSuggestions()
+        ensureValidSelection()
+    }
+
+    func syncExternalDelete(id: UUID) {
+        pendingNameSaveTasks.removeValue(forKey: id)?.cancel()
+        pendingNameSaveIDs.remove(id)
+        drafts.removeValue(forKey: id)
+        passwordCache.removeValue(forKey: id)
+        invalidateFreePortSuggestions()
+        ensureValidSelection()
+    }
+
     func resetAfterConfigReload() {
         pendingNameSaveTasks.values.forEach { $0.cancel() }
         pendingNameSaveTasks.removeAll()

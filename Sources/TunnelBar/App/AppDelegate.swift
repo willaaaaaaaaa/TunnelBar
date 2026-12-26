@@ -86,7 +86,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusItemController = statusController
         self.globalHotKeyManager = hotKeyManager
 
-        let controlServer = ControlSocketServer(store: tunnelStore)
+        let controlServer = ControlSocketServer(
+            store: tunnelStore,
+            onMutation: { [weak workspaceModel] mutation in
+                switch mutation {
+                case let .added(id):
+                    workspaceModel?.syncExternalAdd(id: id)
+                case let .updated(config):
+                    workspaceModel?.syncExternalUpdate(config: config)
+                case let .deleted(id):
+                    workspaceModel?.syncExternalDelete(id: id)
+                }
+            }
+        )
         do {
             try controlServer.start()
             self.controlSocketServer = controlServer

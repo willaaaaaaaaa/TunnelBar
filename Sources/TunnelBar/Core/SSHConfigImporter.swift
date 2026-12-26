@@ -767,7 +767,7 @@ enum SSHConfigImporter: Sendable {
         return .success((host: unbracketHost(entry), user: "", port: nil))
     }
 
-    private static func parseLocalForwardFlag(_ spec: String) -> Result<ForwardRule, SSHImportError> {
+    static func parseLocalForwardFlag(_ spec: String) -> Result<ForwardRule, SSHImportError> {
         guard let parts = splitRespectingBrackets(spec), parts.count == 3 || parts.count == 4 else {
             return .failure(.invalidForwardSpec(spec))
         }
@@ -837,7 +837,7 @@ enum SSHConfigImporter: Sendable {
         )))
     }
 
-    private static func parseDynamicForwardFlag(_ spec: String) -> Result<ForwardRule, SSHImportError> {
+    static func parseDynamicForwardFlag(_ spec: String) -> Result<ForwardRule, SSHImportError> {
         switch parseListenPort(spec) {
         case let .success(localPort):
             return .success(ForwardRule(kind: .dynamic(localPort: localPort)))
