@@ -383,7 +383,11 @@ final class TunnelWorkspaceModel {
 
     var selectedTab: SettingsTab = .tunnels
     var selectedTunnelID: UUID?
-    var isSettingsWindowVisible = false
+    var isSettingsWindowVisible = false {
+        didSet {
+            if !isSettingsWindowVisible { cachedSSHConfigAliases = nil }
+        }
+    }
     private(set) var drafts: [UUID: TunnelDraft] = [:]
     private(set) var stagedNewDraft: TunnelDraft?
     private(set) var collapsedGroups: Set<String>
@@ -391,6 +395,7 @@ final class TunnelWorkspaceModel {
     @ObservationIgnored private let localizer: Localizer?
     @ObservationIgnored private let uiStateDefaults: UserDefaults?
     @ObservationIgnored private let sshAliasesProvider: () -> [String]
+    @ObservationIgnored private var cachedSSHConfigAliases: [String]?
     @ObservationIgnored private var pendingNameSaveTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var pendingNameSaveIDs: Set<UUID> = []
     @ObservationIgnored private var passwordCache: [UUID: String] = [:]
@@ -421,7 +426,10 @@ final class TunnelWorkspaceModel {
     }
 
     func loadSSHConfigAliases() -> [String] {
-        sshAliasesProvider()
+        if let cached = cachedSSHConfigAliases { return cached }
+        let aliases = sshAliasesProvider()
+        if isSettingsWindowVisible { cachedSSHConfigAliases = aliases }
+        return aliases
     }
 
     var activeDraft: TunnelDraft? { selectedTunnelID.flatMap(draft(for:)) }

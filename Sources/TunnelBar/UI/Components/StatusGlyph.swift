@@ -48,38 +48,82 @@ enum StatusPalette {
         dark: (0.0, 0.0, 0.0, 0.22)
     ))
 
+    private static let cardRimTopDefault = Color(nsColor: dynamicSRGB(
+        light: (1.0, 1.0, 1.0, 0.72),
+        dark: (1.0, 1.0, 1.0, 0.15)
+    ))
+    private static let cardRimTopHovered = Color(nsColor: dynamicSRGB(
+        light: (1.0, 1.0, 1.0, 0.78),
+        dark: (1.0, 1.0, 1.0, 0.21)
+    ))
+    private static let cardRimTopDefaultHighContrast = Color(nsColor: dynamicSRGB(
+        light: (1.0, 1.0, 1.0, 1.0),
+        dark: (1.0, 1.0, 1.0, 0.27)
+    ))
+    private static let cardRimTopHoveredHighContrast = Color(nsColor: dynamicSRGB(
+        light: (1.0, 1.0, 1.0, 1.0),
+        dark: (1.0, 1.0, 1.0, 0.378)
+    ))
+
+    private static let cardRimBottomDefault = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.08),
+        dark: (1.0, 1.0, 1.0, 0.04)
+    ))
+    private static let cardRimBottomHovered = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.11),
+        dark: (1.0, 1.0, 1.0, 0.07)
+    ))
+    private static let cardRimBottomDefaultHighContrast = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.144),
+        dark: (1.0, 1.0, 1.0, 0.072)
+    ))
+    private static let cardRimBottomHoveredHighContrast = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.198),
+        dark: (1.0, 1.0, 1.0, 0.126)
+    ))
+
+    private static let wellInnerTopDefault = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.10),
+        dark: (0.0, 0.0, 0.0, 0.42)
+    ))
+    private static let wellInnerTopHighContrast = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.18),
+        dark: (0.0, 0.0, 0.0, 0.756)
+    ))
+
+    private static let hairlineDividerDefault = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.08),
+        dark: (1.0, 1.0, 1.0, 0.09)
+    ))
+    private static let hairlineDividerHighContrast = Color(nsColor: dynamicSRGB(
+        light: (0.0, 0.0, 0.0, 0.144),
+        dark: (1.0, 1.0, 1.0, 0.162)
+    ))
+
     static func cardRimTopColor(isHovered: Bool, increasedContrast: Bool) -> Color {
-        let boost: CGFloat = increasedContrast ? 1.8 : 1.0
-        let hoverDelta: CGFloat = isHovered ? 0.06 : 0.0
-        return Color(nsColor: dynamicSRGB(
-            light: (1.0, 1.0, 1.0, min(1.0, (0.72 + hoverDelta) * boost)),
-            dark: (1.0, 1.0, 1.0, min(1.0, (0.15 + hoverDelta) * boost))
-        ))
+        switch (isHovered, increasedContrast) {
+        case (false, false): cardRimTopDefault
+        case (true, false): cardRimTopHovered
+        case (false, true): cardRimTopDefaultHighContrast
+        case (true, true): cardRimTopHoveredHighContrast
+        }
     }
 
     static func cardRimBottomColor(isHovered: Bool, increasedContrast: Bool) -> Color {
-        let boost: CGFloat = increasedContrast ? 1.8 : 1.0
-        let hoverDelta: CGFloat = isHovered ? 0.03 : 0.0
-        return Color(nsColor: dynamicSRGB(
-            light: (0.0, 0.0, 0.0, min(1.0, (0.08 + hoverDelta) * boost)),
-            dark: (1.0, 1.0, 1.0, min(1.0, (0.04 + hoverDelta) * boost))
-        ))
+        switch (isHovered, increasedContrast) {
+        case (false, false): cardRimBottomDefault
+        case (true, false): cardRimBottomHovered
+        case (false, true): cardRimBottomDefaultHighContrast
+        case (true, true): cardRimBottomHoveredHighContrast
+        }
     }
 
     static func wellInnerTopColor(increasedContrast: Bool) -> Color {
-        let boost: CGFloat = increasedContrast ? 1.8 : 1.0
-        return Color(nsColor: dynamicSRGB(
-            light: (0.0, 0.0, 0.0, min(1.0, 0.10 * boost)),
-            dark: (0.0, 0.0, 0.0, min(1.0, 0.42 * boost))
-        ))
+        increasedContrast ? wellInnerTopHighContrast : wellInnerTopDefault
     }
 
     static func hairlineDividerColor(increasedContrast: Bool) -> Color {
-        let boost: CGFloat = increasedContrast ? 1.8 : 1.0
-        return Color(nsColor: dynamicSRGB(
-            light: (0.0, 0.0, 0.0, min(1.0, 0.08 * boost)),
-            dark: (1.0, 1.0, 1.0, min(1.0, 0.09 * boost))
-        ))
+        increasedContrast ? hairlineDividerHighContrast : hairlineDividerDefault
     }
 
     private static func dynamicSRGB(
@@ -203,9 +247,10 @@ private struct RecessedWellSurfaceModifier: ViewModifier {
 private struct NumericRollModifier<Value: Equatable>: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let value: Value
+    let isActive: Bool
 
     func body(content: Content) -> some View {
-        if reduceMotion {
+        if reduceMotion || !isActive {
             content
         } else {
             content
@@ -246,8 +291,8 @@ extension View {
         ))
     }
 
-    func numericRoll<Value: Equatable>(value: Value) -> some View {
-        modifier(NumericRollModifier(value: value))
+    func numericRoll<Value: Equatable>(value: Value, isActive: Bool = true) -> some View {
+        modifier(NumericRollModifier(value: value, isActive: isActive))
     }
 }
 

@@ -451,4 +451,64 @@ final class LinkQualityMonitorTests: XCTestCase {
         XCTAssertEqual(third, "203.0.113.20")
         XCTAssertEqual(callCount.withLock { $0 }, 2)
     }
+
+    @MainActor
+    func testMonitorPausesInBackgroundByDefaultAndDeduplicatesSameResolvedHost() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tunnelbar-lqm-bg-dedup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let configURL = dir.appendingPathComponent("config.json")
+        let t1 = TunnelConfig(name: "DB", host: "bastion.example.com", remotePort: 5432, localPort: 15432)
+        let t2 = TunnelConfig(name: "Redis", host: "bastion.example.com", remotePort: 6379, localPort: 16379)
+        let io = ConfigFileIO(fileURL: configURL)
+        try io.save(AppConfig(
+            version: AppConfig.currentSchemaVersion,
+            tunnels: [t1, t2],
+            global: GlobalConfig(probeConnectionQuality: true)
+        ))
+
+        let configStore = ConfigStore(io: io)
+        let tracker = ProbeCallTracker()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let store = TunnelStore(
+            configStore: configStore,
+            linkProbeDriver: tracker.makeDriver(now: now),
+            enableSystemMonitors: false
+        )
+        store.item(for: t1.id)?.setState(.connected(pid: 3001, connectedAt: now))
+        store.item(for: t2.id)?.setState(.connected(pid: 3002, connectedAt: now))
+
+        // Default backgroundIntervalSeconds == nil: zero probes while no UI surface is visible.
+        let monitor = LinkQualityMonitor(
+            store: store,
+            driver: tracker.makeDriver(now: now),
+            visibleIntervalSeconds: 0.05
+        )
+        monitor.start()
+        defer { monitor.stop() }
+
+        try? await Task.sleep(for: .milliseconds(120))
+        XCTAssertTrue(tracker.pingedHosts.isEmpty)
+        XCTAssertEqual(tracker.resolvedCount, 0)
+
+        // Direct probeOnceNow deduplicates both host resolution and ping burst across tunnels sharing a resolved host.
+        await monitor.probeOnceNow()
+        XCTAssertEqual(tracker.resolvedCount, 1)
+        XCTAssertEqual(tracker.pingedHosts, ["resolved.bastion.example.com"])
+        XCTAssertEqual(store.item(for: t1.id)?.linkQuality?.grade, .good)
+        XCTAssertEqual(store.item(for: t2.id)?.linkQuality?.grade, .good)
+
+        // Making the interactive surface visible wakes polling immediately; hiding it pauses polling again.
+        monitor.setInteractiveSurfaceVisible(true)
+        let probedWhileVisible = await waitUntil { tracker.pingedHosts.count >= 2 }
+        XCTAssertTrue(probedWhileVisible)
+
+        monitor.setInteractiveSurfaceVisible(false)
+        try? await Task.sleep(for: .milliseconds(40))
+        let countAfterHide = tracker.pingedHosts.count
+        try? await Task.sleep(for: .milliseconds(140))
+        XCTAssertEqual(tracker.pingedHosts.count, countAfterHide)
+    }
 }

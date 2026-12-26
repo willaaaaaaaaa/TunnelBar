@@ -238,7 +238,7 @@ struct TunnelEditView: View {
                 Text(verbatim: summary)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .numericRoll(value: uptime)
+                    .numericRoll(value: uptime, isActive: workspaceModel.isSettingsWindowVisible)
                     .lineLimit(1)
             }
         case .reconnecting:
@@ -248,7 +248,7 @@ struct TunnelEditView: View {
                 Text(verbatim: text)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(StatusPalette.signalAmber)
-                    .numericRoll(value: text)
+                    .numericRoll(value: text, isActive: workspaceModel.isSettingsWindowVisible)
                     .lineLimit(1)
             }
         case let .failed(failure):
@@ -642,7 +642,7 @@ struct TunnelEditView: View {
             Text(verbatim: value)
                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
                 .foregroundStyle(valueColor)
-                .numericRoll(value: rollKey)
+                .numericRoll(value: rollKey, isActive: workspaceModel.isSettingsWindowVisible)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1184,7 +1184,6 @@ struct TunnelEditView: View {
     // MARK: - Diagnostics & Tonal Recessed Logs
 
     private func diagnosticsSection(draft: TunnelDraft, item: TunnelItem?) -> some View {
-        let sshCommand = SSHCommandBuilder.displayCommand(for: draft.parsedConfig(), global: configStore.config.global)
         let disclosureBinding = Binding<Bool>(
             get: { isDiagnosticsExpanded },
             set: { expanded in
@@ -1195,6 +1194,7 @@ struct TunnelEditView: View {
 
         return InspectorGroupedCard {
             DisclosureGroup(isExpanded: disclosureBinding) {
+                let sshCommand = SSHCommandBuilder.displayCommand(for: draft.parsedConfig(), global: configStore.config.global)
                 VStack(alignment: .leading, spacing: 10) {
                     Divider().opacity(0.55)
 

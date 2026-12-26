@@ -317,6 +317,7 @@ struct TunnelsPane: View {
                                 SidebarGroupHeaderRow(
                                     section: section,
                                     isCollapsed: isCollapsed,
+                                    isWindowVisible: workspaceModel.isSettingsWindowVisible,
                                     isDropHighlighted: isGroupMemberHighlight,
                                     suppressHover: draggedPayload != nil,
                                     canConnect: store.canConnectGroup(section.name),
@@ -834,6 +835,7 @@ private struct SidebarGroupHeaderRow: View {
 
     let section: TunnelGroupSection
     let isCollapsed: Bool
+    var isWindowVisible = true
     var isDropHighlighted = false
     var suppressHover = false
     let canConnect: Bool
@@ -867,7 +869,7 @@ private struct SidebarGroupHeaderRow: View {
                 Text(verbatim: "\(section.activeOrPendingCount)/\(section.items.count)")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(countTextColor)
-                    .numericRoll(value: section.activeOrPendingCount)
+                    .numericRoll(value: section.activeOrPendingCount, isActive: isWindowVisible)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .recessedWellSurface(

@@ -16,6 +16,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private var window: NSWindow?
 
     var isWindowVisible: Bool { window?.isVisible == true }
+    var hasLoadedWindow: Bool { window != nil }
 
     init(workspaceModel: TunnelWorkspaceModel, localizer: Localizer) {
         self.workspaceModel = workspaceModel
@@ -37,7 +38,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
             workspaceModel.ensureValidSelection()
         }
 
-        let targetWindow = ensureWindow()
+        let targetWindow = loadWindowIfNeeded()
         targetWindow.title = localizer("settings.window_title")
         targetWindow.toolbar?.selectedItemIdentifier = workspaceModel.selectedTab.toolbarIdentifier
         activate(targetWindow)
@@ -50,9 +51,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     func windowWillClose(_ notification: Notification) {
-        window?.makeFirstResponder(nil)
+        let closingWindow = (notification.object as? NSWindow) ?? window
+        closingWindow?.makeFirstResponder(nil)
+        closingWindow?.saveFrame(usingName: Self.autosaveName)
         workspaceModel.isSettingsWindowVisible = false
         workspaceModel.flushValidIdleDraftsOnClose()
+        if closingWindow === window {
+            closingWindow?.delegate = nil
+            closingWindow?.toolbar?.delegate = nil
+            closingWindow?.toolbar = nil
+            closingWindow?.contentViewController = nil
+            self.window = nil
+        }
         NSApp.setActivationPolicy(.accessory)
         NSApp.hide(nil)
     }
@@ -89,7 +99,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         targetWindow.orderFrontRegardless()
     }
 
-    private func ensureWindow() -> NSWindow {
+    func loadWindowIfNeeded() -> NSWindow {
         if let existing = window { return existing }
 
         let newWindow = NSWindow(

@@ -66,6 +66,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private var toggleGuard = PopoverToggleGuard()
     private var cachedIconState: MenuBarIconState?
 
+    var hasLoadedPopoverContent: Bool { popover.contentViewController != nil }
+
     init(
         store: TunnelStore,
         configStore: ConfigStore,
@@ -112,6 +114,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             return
         }
 
+        ensurePopoverContentViewController()
         popoverState.openedViaHotKey = fromHotKey
         popoverState.isShown = true
         NSApp.activate()
@@ -143,6 +146,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popoverState.openedViaHotKey = false
         statusItem.button?.highlight(false)
         dismissFallbackAnchorWindow()
+        popover.contentViewController = nil
     }
 
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
@@ -218,6 +222,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
 
     private func dismissFallbackAnchorWindow() {
         fallbackAnchorWindow?.orderOut(nil)
+        fallbackAnchorWindow = nil
     }
 
     private func showContextMenu(from button: NSStatusBarButton) {
@@ -327,7 +332,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
+    }
 
+    private func ensurePopoverContentViewController() {
+        guard popover.contentViewController == nil else { return }
         let hostingController = NSHostingController(rootView: LocalizedRootView(localizer: localizer) {
             MenuBarPopoverView(
                 store: store,

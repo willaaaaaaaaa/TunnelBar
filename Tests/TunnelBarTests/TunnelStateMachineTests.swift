@@ -1341,4 +1341,40 @@ final class TunnelStateMachineTests: XCTestCase {
         XCTAssertEqual(store.item(for: a1.id)?.state.isConnected, true)
         XCTAssertEqual(liveHandle.sigtermCount, 0)
     }
+
+    func testProactiveHealthCheckBatchesSessionsInSinglePass() async throws {
+        let t1 = TunnelConfig(name: "Healthy", host: "h1.example.com", remotePort: 5432, localPort: 19432)
+        let t2 = TunnelConfig(name: "Stale", host: "h2.example.com", remotePort: 6379, localPort: 19379)
+        let configStore = try makeConfigStore(tunnels: [t1, t2])
+        let harness = MockHarness()
+        var driver = harness.makeDriver()
+
+        let recordedBatches = OSAllocatedUnfairLock<[[HealthCheckSession]]>(initialState: [])
+        driver.checkSessionsHealth = { sessions in
+            recordedBatches.withLock { $0.append(sessions) }
+            return sessions.map { $0.localPorts != [19379] }
+        }
+
+        let store = TunnelStore(configStore: configStore, driver: driver, enableSystemMonitors: false)
+        store.connect(id: t1.id)
+        store.connect(id: t2.id)
+
+        await assertEventually {
+            store.item(for: t1.id)?.state.isConnected == true && store.item(for: t2.id)?.state.isConnected == true
+        }
+
+        let healthyHandle = try XCTUnwrap(store.item(for: t1.id)?.activeProcess as? MockSSHProcessHandle)
+        let staleHandle = try XCTUnwrap(store.item(for: t2.id)?.activeProcess as? MockSSHProcessHandle)
+
+        store.proactivelyVerifyConnectedTunnels()
+
+        await assertEventually { staleHandle.sigtermCount == 1 }
+        XCTAssertEqual(healthyHandle.sigtermCount, 0)
+        let batches = recordedBatches.withLock { $0 }
+        XCTAssertEqual(batches.count, 1)
+        XCTAssertEqual(batches[0].map(\.pid), [healthyHandle.pid, staleHandle.pid])
+        XCTAssertEqual(batches[0].map(\.localPorts), [[19432], [19379]])
+
+        store.disconnectAllForExit()
+    }
 }

@@ -1233,6 +1233,57 @@ final class UIScreenshotSnapshotTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsWindowReleasesViewHierarchyOnCloseAndCachesSSHAliasesWhileVisible() throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tunnelbar-lifecycle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let io = ConfigFileIO(fileURL: dir.appendingPathComponent("config.json"))
+        try io.save(AppConfig(tunnels: [
+            TunnelConfig(name: "API", host: "api.example.com", remotePort: 8080, localPort: 18080),
+        ]))
+        let configStore = ConfigStore(io: io)
+        let store = TunnelStore(configStore: configStore, enableSystemMonitors: false)
+        let localizer = Localizer(language: .english, locator: ResourceLocator(), userDefaults: nil, syncDefaultsOnInit: false)
+
+        var aliasScanCount = 0
+        let workspace = TunnelWorkspaceModel(
+            store: store,
+            configStore: configStore,
+            localizer: localizer,
+            sshAliasesProvider: {
+                aliasScanCount += 1
+                return ["prod-bastion", "staging-box"]
+            }
+        )
+
+        workspace.isSettingsWindowVisible = true
+        XCTAssertEqual(workspace.loadSSHConfigAliases(), ["prod-bastion", "staging-box"])
+        XCTAssertEqual(workspace.loadSSHConfigAliases(), ["prod-bastion", "staging-box"])
+        XCTAssertEqual(aliasScanCount, 1)
+
+        let controller = SettingsWindowController(workspaceModel: workspace, localizer: localizer)
+        XCTAssertFalse(controller.hasLoadedWindow)
+
+        let window = controller.loadWindowIfNeeded()
+        XCTAssertTrue(controller.hasLoadedWindow)
+        XCTAssertNotNil(window.contentViewController)
+
+        controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
+        XCTAssertFalse(controller.hasLoadedWindow)
+        XCTAssertNil(window.contentViewController)
+        XCTAssertFalse(workspace.isSettingsWindowVisible)
+
+        // Closing the Settings window invalidates the alias cache so the next open rescans ~/.ssh/config.
+        XCTAssertEqual(workspace.loadSSHConfigAliases(), ["prod-bastion", "staging-box"])
+        XCTAssertEqual(aliasScanCount, 2)
+    }
+
+    @MainActor
     private func renderViewToPNG<V: View>(
         _ view: V,
         fixedSize: NSSize?,

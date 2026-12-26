@@ -4,6 +4,13 @@ All notable changes to TunnelBar are documented here. This project follows Seman
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-26
+
+### Changed
+
+- Reduced idle CPU, memory footprint, and background subprocess overhead by lazily mounting and tearing down closed `StatusItemController` popover and `SettingsWindowController` SwiftUI hosting views, gating `NumericRollModifier` on surface visibility, pausing `LinkQualityMonitor` ICMP probes while no UI surface is open, and deduplicating link-quality host resolution and `/sbin/ping` bursts across tunnels sharing the same resolved host.
+- Batched `TunnelStore.proactivelyVerifyConnectedTunnels()` to share one `getifaddrs` outbound interface snapshot per health-check sweep, scoped `MenuBarPopoverView` `LiveTickView` ticks to active telemetry text leaves, cached `StatusPalette` dynamic colors, `Localizer`'s POSIX `Locale`, and per-session `~/.ssh/config` alias scans in `TunnelWorkspaceModel`, switched `UpdateChecker` to a one-shot `.ephemeral` `URLSession`, made `StderrRingBuffer` allocate lazily and free on `clear()`, closed SSH stderr pipe handles immediately on EOF, and added `strip -x` for release bundles in `scripts/build_app.sh`.
+
 ## [1.1.0] - 2026-12-26
 
 ### Added
@@ -50,6 +57,7 @@ All notable changes to TunnelBar are documented here. This project follows Seman
 - Opt-in GitHub Releases version checking (`UpdateChecker` and `AboutPane`, `GlobalConfig.autoCheckForUpdates` default `false`) with validated `github.com/willaaaaaaaaa/TunnelBar/` URLs, release notes summary, and one-click Homebrew upgrade command copy.
 - Universal (`arm64` + `x86_64`) ad hoc signed `.app` packaging (`scripts/build_app.sh`), app icon generator (`scripts/generate_icon.swift`), sanitized screenshot capture (`scripts/capture_screenshots.sh`), Homebrew Cask template renderer (`scripts/render_homebrew_cask.sh`), offline XCTest coverage (77 tests across 10 suites), and GitHub Actions CI and Release workflows.
 
-[Unreleased]: https://github.com/willaaaaaaaaa/TunnelBar/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/willaaaaaaaaa/TunnelBar/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/willaaaaaaaaa/TunnelBar/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/willaaaaaaaaa/TunnelBar/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/willaaaaaaaaa/TunnelBar/releases/tag/v1.0.0

@@ -82,6 +82,7 @@ struct ResourceLocator: Sendable {
 @Observable
 final class Localizer {
     nonisolated static let supportedLanguageCodes = ["en", "zh-Hans"]
+    private nonisolated static let posixLocale = Locale(identifier: "en_US_POSIX")
 
     var language: AppLanguage {
         didSet { applyLanguagePreference(syncDefaults: true) }
@@ -137,7 +138,7 @@ final class Localizer {
     func callAsFunction(_ key: String, _ args: CVarArg...) -> String {
         let template = tables[effectiveLanguageCode]?[key] ?? tables["en"]?[key] ?? key
         guard !args.isEmpty else { return template }
-        return String(format: template, locale: Locale(identifier: "en_US_POSIX"), arguments: args)
+        return String(format: template, locale: Self.posixLocale, arguments: args)
     }
 
     func count(_ baseKey: String, _ n: Int) -> String {

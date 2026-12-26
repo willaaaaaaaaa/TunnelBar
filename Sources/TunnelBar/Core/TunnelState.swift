@@ -161,6 +161,7 @@ final class ManagedSSHProcess: SSHProcessHandle, @unchecked Sendable {
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
+                try? handle.close()
                 stderrBuffer.markEOF(token: epoch.token)
                 return
             }

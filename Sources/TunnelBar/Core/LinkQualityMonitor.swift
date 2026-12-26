@@ -302,12 +302,11 @@ final class LinkQualityMonitor {
     }
 
     private typealias ProbeTarget = (id: UUID, connectedAt: Date, config: TunnelConfig, cachedHost: String?)
-    private typealias ProbeOutcome = (id: UUID, connectedAt: Date, resolvedHost: String, sample: PingBurstSample?)
 
     private weak var store: TunnelStore?
     private let driver: LinkProbeDriver
     private let visibleIntervalSeconds: Double
-    private let backgroundIntervalSeconds: Double
+    private let backgroundIntervalSeconds: Double?
 
     private(set) var isRunning = false
     private(set) var isInteractiveSurfaceVisible = false
@@ -316,11 +315,15 @@ final class LinkQualityMonitor {
     private var sessions: [UUID: SessionState] = [:]
     private let loopSignal = WakeSignal<Void>()
 
+    private var activePollingIntervalSeconds: Double? {
+        isInteractiveSurfaceVisible ? visibleIntervalSeconds : backgroundIntervalSeconds
+    }
+
     init(
         store: TunnelStore,
         driver: LinkProbeDriver = .live,
         visibleIntervalSeconds: Double = 5.0,
-        backgroundIntervalSeconds: Double = 25.0
+        backgroundIntervalSeconds: Double? = nil
     ) {
         self.store = store
         self.driver = driver
@@ -347,7 +350,7 @@ final class LinkQualityMonitor {
     func setInteractiveSurfaceVisible(_ visible: Bool) {
         let wasVisible = isInteractiveSurfaceVisible
         isInteractiveSurfaceVisible = visible
-        if !wasVisible && visible && isRunning { loopSignal.signal() }
+        if wasVisible != visible && isRunning { loopSignal.signal() }
     }
 
     func refreshPolicyNow() {
@@ -363,40 +366,74 @@ final class LinkQualityMonitor {
         guard !targets.isEmpty else { return }
 
         let probeDriver = driver
-        let outcomes = await withTaskGroup(of: ProbeOutcome.self) { group in
-            for target in targets {
-                group.addTask {
-                    let host = (target.cachedHost?.isEmpty == false)
-                        ? target.cachedHost!
-                        : await probeDriver.resolveTargetHost(target.config)
-                    let sample = host.isEmpty ? nil : await probeDriver.runPingBurst(host, probeDriver.now())
-                    return (target.id, target.connectedAt, host, sample)
+
+        var resolvedByTargetID: [UUID: String] = [:]
+        resolvedByTargetID.reserveCapacity(targets.count)
+        var unresolvedConfigsByKey: [String: TunnelConfig] = [:]
+        var keyByTargetID: [UUID: String] = [:]
+
+        for target in targets {
+            if let cached = target.cachedHost, !cached.isEmpty {
+                resolvedByTargetID[target.id] = cached
+            } else {
+                let host = target.config.host.trimmingCharacters(in: .whitespacesAndNewlines)
+                let user = target.config.user.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = "\(user)|\(host)|\(target.config.sshPort ?? 0)"
+                keyByTargetID[target.id] = key
+                if unresolvedConfigsByKey[key] == nil {
+                    unresolvedConfigsByKey[key] = target.config
                 }
             }
-            var results: [ProbeOutcome] = []
-            for await outcome in group { results.append(outcome) }
-            return results
+        }
+
+        if !unresolvedConfigsByKey.isEmpty {
+            let resolvedKeys = await withTaskGroup(of: (String, String).self) { group in
+                for (key, config) in unresolvedConfigsByKey {
+                    group.addTask { (key, await probeDriver.resolveTargetHost(config)) }
+                }
+                var map: [String: String] = [:]
+                for await (key, host) in group { map[key] = host }
+                return map
+            }
+            for (targetID, key) in keyByTargetID {
+                resolvedByTargetID[targetID] = resolvedKeys[key] ?? ""
+            }
+        }
+
+        let uniqueHosts = Set(resolvedByTargetID.values.filter { !$0.isEmpty })
+        let samplesByHost = await withTaskGroup(of: (String, PingBurstSample?).self) { group in
+            for host in uniqueHosts {
+                group.addTask { (host, await probeDriver.runPingBurst(host, probeDriver.now())) }
+            }
+            var map: [String: PingBurstSample?] = [:]
+            for await (host, sample) in group { map[host] = sample }
+            return map
         }
 
         let global = store.configStore.config.global
-        for outcome in outcomes {
-            guard let item = store.item(for: outcome.id),
+        for target in targets {
+            let resolvedHost = resolvedByTargetID[target.id] ?? ""
+            let sample = resolvedHost.isEmpty ? nil : (samplesByHost[resolvedHost] ?? nil)
+            guard let item = store.item(for: target.id),
                   case let .connected(_, currentConnectedAt) = item.state,
-                  currentConnectedAt == outcome.connectedAt,
+                  currentConnectedAt == target.connectedAt,
                   item.config.isQualityProbeEnabled(global: global)
             else { continue }
 
-            var session = sessions[outcome.id] ?? SessionState(connectedAt: outcome.connectedAt)
-            if !outcome.resolvedHost.isEmpty { session.resolvedHost = outcome.resolvedHost }
-            if let sample = outcome.sample { item.setLinkQuality(session.accumulator.record(sample)) }
-            sessions[outcome.id] = session
+            var session = sessions[target.id] ?? SessionState(connectedAt: target.connectedAt)
+            if !resolvedHost.isEmpty { session.resolvedHost = resolvedHost }
+            if let sample { item.setLinkQuality(session.accumulator.record(sample)) }
+            sessions[target.id] = session
         }
     }
 
     private func runMonitorLoop() async {
         while isRunning && !Task.isCancelled {
             reconcileSessions()
-            guard !eligibleTargets().isEmpty, store?.isNetworkReachable == true else {
+            guard activePollingIntervalSeconds != nil,
+                  !eligibleTargets().isEmpty,
+                  store?.isNetworkReachable == true
+            else {
                 await loopSignal.wait()
                 continue
             }
@@ -406,9 +443,11 @@ final class LinkQualityMonitor {
             guard isRunning && !Task.isCancelled else { break }
 
             reconcileSessions()
-            guard !eligibleTargets().isEmpty, store?.isNetworkReachable == true else { continue }
+            guard let interval = activePollingIntervalSeconds,
+                  !eligibleTargets().isEmpty,
+                  store?.isNetworkReachable == true
+            else { continue }
 
-            let interval = isInteractiveSurfaceVisible ? visibleIntervalSeconds : backgroundIntervalSeconds
             let duration = Duration.nanoseconds(Int64((max(interval, 0.05) * 1_000_000_000).rounded()))
             _ = await loopSignal.wait(timeout: duration, timeoutValue: (), cancelValue: (), sleep: driver.sleep)
         }

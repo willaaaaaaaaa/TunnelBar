@@ -297,4 +297,40 @@ final class StderrClassifierAndRingBufferTests: XCTestCase {
             .remoteTargetRefused(remoteHost: "[::1]", remotePort: 5432, lastSeenAt: now)
         )
     }
+
+    func testRingBufferAllocatesLazilyWrapsAcrossCapacityAndFreesOnClear() {
+        let largeBuffer = StderrRingBuffer(capacity: 65_536)
+        XCTAssertEqual(largeBuffer.allocatedByteCount, 0)
+        XCTAssertEqual(largeBuffer.snapshot(), "")
+
+        largeBuffer.append("hello\n")
+        XCTAssertEqual(largeBuffer.allocatedByteCount, 6)
+        XCTAssertEqual(largeBuffer.snapshot(), "hello\n")
+
+        largeBuffer.clear()
+        XCTAssertEqual(largeBuffer.allocatedByteCount, 0)
+        XCTAssertEqual(largeBuffer.snapshot(), "")
+
+        let smallBuffer = StderrRingBuffer(capacity: 10)
+        let epoch1 = smallBuffer.beginStream()
+        smallBuffer.append("0123456")
+        XCTAssertEqual(smallBuffer.allocatedByteCount, 7)
+        XCTAssertEqual(smallBuffer.slice(since: epoch1.startOffset), "0123456")
+
+        smallBuffer.append("abcde")
+        XCTAssertEqual(smallBuffer.allocatedByteCount, 10)
+        XCTAssertEqual(smallBuffer.snapshot(), "23456abcde")
+
+        let epoch2 = smallBuffer.beginStream()
+        smallBuffer.append("XYZ")
+        XCTAssertEqual(smallBuffer.snapshot(), "56abcdeXYZ")
+        XCTAssertEqual(smallBuffer.slice(since: epoch2.startOffset), "XYZ")
+
+        smallBuffer.clear()
+        XCTAssertEqual(smallBuffer.allocatedByteCount, 0)
+        let epoch3 = smallBuffer.beginStream()
+        smallBuffer.append("ok")
+        XCTAssertEqual(smallBuffer.allocatedByteCount, 2)
+        XCTAssertEqual(smallBuffer.slice(since: epoch3.startOffset), "ok")
+    }
 }

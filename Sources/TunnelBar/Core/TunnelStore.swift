@@ -3,6 +3,11 @@ import Foundation
 import Observation
 import os
 
+struct HealthCheckSession: Sendable {
+    let pid: pid_t
+    let localPorts: [Int]
+}
+
 struct TunnelRuntimeDriver: Sendable {
     typealias SpawnSSHHandler = @Sendable (
         _ tunnel: TunnelConfig,
@@ -26,6 +31,7 @@ struct TunnelRuntimeDriver: Sendable {
     var stderrEOFDrainTimeout: Duration
     var disconnectDrainTimeout: Duration
     var isSessionHealthy: (@Sendable (_ pid: pid_t, _ localPorts: [Int]) async -> Bool)? = nil
+    var checkSessionsHealth: (@Sendable (_ sessions: [HealthCheckSession]) async -> [Bool])? = nil
     var monotonicNow: (@Sendable () -> TimeInterval)? = nil
     var backoffJitter: @Sendable () -> Double = { 1.0 }
     var hostStaggerDelay: Duration = .zero
@@ -59,6 +65,18 @@ struct TunnelRuntimeDriver: Sendable {
         stderrEOFDrainTimeout: .milliseconds(500),
         disconnectDrainTimeout: .seconds(2),
         isSessionHealthy: { PortInspector.isHealthy(pid: $0, localPorts: $1) },
+        checkSessionsHealth: { sessions in
+            guard !sessions.isEmpty else { return [] }
+            let outbound = PortInspector.activeOutboundAddresses()
+            return sessions.map { session in
+                PortInspector.isHealthy(
+                    pid: session.pid,
+                    localPorts: session.localPorts,
+                    activeIPv4: outbound.ipv4,
+                    activeIPv6: outbound.ipv6
+                )
+            }
+        },
         monotonicNow: { ProcessInfo.processInfo.systemUptime },
         backoffJitter: { Double.random(in: 0.8...1.2) },
         hostStaggerDelay: .milliseconds(60)
@@ -66,6 +84,18 @@ struct TunnelRuntimeDriver: Sendable {
 
     func checkSessionHealth(pid: pid_t, localPorts: [Int]) async -> Bool {
         await (isSessionHealthy ?? probeReady)(pid, localPorts)
+    }
+
+    func checkBatchSessionHealth(_ sessions: [HealthCheckSession]) async -> [Bool] {
+        if let checkSessionsHealth {
+            return await checkSessionsHealth(sessions)
+        }
+        var results: [Bool] = []
+        results.reserveCapacity(sessions.count)
+        for session in sessions {
+            results.append(await checkSessionHealth(pid: session.pid, localPorts: session.localPorts))
+        }
+        return results
     }
 
     func currentMonotonicTime() -> TimeInterval {
@@ -476,18 +506,34 @@ final class TunnelStore {
 
     func proactivelyVerifyConnectedTunnels() {
         let now = driver.now()
+        var pendingChecks: [(item: TunnelItem, proc: any SSHProcessHandle, generation: UInt64, session: HealthCheckSession)] = []
         for item in items {
             guard case let .connected(pid, _) = item.state, let proc = item.activeProcess else { continue }
             if case let .remoteTargetRefused(_, _, lastSeenAt) = item.warning, now.timeIntervalSince(lastSeenAt) >= 90 {
                 item.setWarning(nil)
             }
-            let localPorts = item.config.locallyBoundPorts
-            let gen = item.generation
-            Task { [weak self, weak item] in
-                guard let self, let item else { return }
-                let healthy = proc.hasExited ? false : await self.driver.checkSessionHealth(pid: pid, localPorts: localPorts)
-                guard self.isStillCurrent(item, generation: gen), item.activeProcess === proc else { return }
-                if !healthy { proc.sendSIGTERMIfAlive() }
+            if proc.hasExited {
+                proc.sendSIGTERMIfAlive()
+                continue
+            }
+            pendingChecks.append((
+                item: item,
+                proc: proc,
+                generation: item.generation,
+                session: HealthCheckSession(pid: pid, localPorts: item.config.locallyBoundPorts)
+            ))
+        }
+        guard !pendingChecks.isEmpty else { return }
+
+        let sessions = pendingChecks.map(\.session)
+        Task { [weak self] in
+            guard let self else { return }
+            let results = await self.driver.checkBatchSessionHealth(sessions)
+            for (check, healthy) in zip(pendingChecks, results) {
+                guard self.isStillCurrent(check.item, generation: check.generation),
+                      check.item.activeProcess === check.proc
+                else { continue }
+                if !healthy { check.proc.sendSIGTERMIfAlive() }
             }
         }
     }

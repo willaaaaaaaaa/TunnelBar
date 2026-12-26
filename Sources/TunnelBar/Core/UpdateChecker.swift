@@ -221,9 +221,9 @@ final class UpdateChecker {
     }
 
     private nonisolated static func resolveAppBundleVersionInfo() -> (version: String, build: String) {
-        guard Bundle.main.bundleIdentifier == AppIdentity.bundleIdentifier else { return ("1.1.0", "2") }
-        let version = nonEmpty(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.0"
-        let build = nonEmpty(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "2"
+        guard Bundle.main.bundleIdentifier == AppIdentity.bundleIdentifier else { return ("1.1.1", "3") }
+        let version = nonEmpty(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.1"
+        let build = nonEmpty(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "3"
         return (version, build)
     }
 
@@ -239,7 +239,13 @@ final class UpdateChecker {
     }
 
     private nonisolated static func defaultTransport(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         return (data, httpResponse)
     }

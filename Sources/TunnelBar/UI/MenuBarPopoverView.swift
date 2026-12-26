@@ -90,9 +90,9 @@ struct MenuBarPopoverView: View {
                 onKeyDown: { event in handleKeyDown(event, sections: sections) }
             )
         )
-        .onChange(of: popoverState.isShown) { _, shown in
+        .onChange(of: popoverState.isShown, initial: true) { _, shown in
             if shown {
-                if popoverState.openedViaHotKey {
+                if popoverState.openedViaHotKey, focusedTarget == nil {
                     focusedTarget = visibleFocusTargets(from: sections).first
                 }
             } else {
@@ -139,7 +139,7 @@ struct MenuBarPopoverView: View {
             Text(verbatim: localizer.count("count.connected", active))
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(isActive ? StatusPalette.connectedInk : .secondary)
-                .numericRoll(value: active)
+                .numericRoll(value: active, isActive: popoverState.isShown)
         }
         .padding(.horizontal, 7.5)
         .padding(.vertical, 2.5)
@@ -242,25 +242,24 @@ struct MenuBarPopoverView: View {
         .padding(.horizontal, 16)
     }
 
+    @ViewBuilder
     private func tunnelListSection(sections: [TunnelGroupSection]) -> some View {
-        LiveTickView(isActive: popoverState.isShown) { now in
-            if store.items.count <= Self.inlineCardLimit && !shouldShowSearchBar {
-                tunnelCardsStack(sections: sections, now: now)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: true) {
-                        tunnelCardsStack(sections: sections, now: now)
-                    }
-                    .frame(height: 396)
-                    .onChange(of: focusedTarget) { _, target in
-                        guard let target else { return }
-                        if reduceMotion {
+        if store.items.count <= Self.inlineCardLimit && !shouldShowSearchBar {
+            tunnelCardsStack(sections: sections)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    tunnelCardsStack(sections: sections)
+                }
+                .frame(height: 396)
+                .onChange(of: focusedTarget) { _, target in
+                    guard let target else { return }
+                    if reduceMotion {
+                        proxy.scrollTo(target, anchor: .center)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.14)) {
                             proxy.scrollTo(target, anchor: .center)
-                        } else {
-                            withAnimation(.easeOut(duration: 0.14)) {
-                                proxy.scrollTo(target, anchor: .center)
-                            }
                         }
                     }
                 }
@@ -268,7 +267,7 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func tunnelCardsStack(sections: [TunnelGroupSection], now: Date) -> some View {
+    private func tunnelCardsStack(sections: [TunnelGroupSection]) -> some View {
         VStack(spacing: 7) {
             ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
                 if section.isNamedGroup {
@@ -276,6 +275,7 @@ struct MenuBarPopoverView: View {
                     PopoverGroupHeaderRow(
                         section: section,
                         isCollapsed: isCollapsed,
+                        isPopoverVisible: popoverState.isShown,
                         isFocused: focusedTarget == .group(section.name),
                         canDisconnect: store.canDisconnectGroup(section.name),
                         onToggleCollapse: {
@@ -294,12 +294,12 @@ struct MenuBarPopoverView: View {
 
                     if !isCollapsed {
                         ForEach(section.items) { item in
-                            cardView(for: item, now: now)
+                            cardView(for: item)
                         }
                     }
                 } else {
                     ForEach(section.items) { item in
-                        cardView(for: item, now: now)
+                        cardView(for: item)
                     }
                 }
             }
@@ -308,7 +308,7 @@ struct MenuBarPopoverView: View {
         .padding(.vertical, 10)
     }
 
-    private func cardView(for item: TunnelItem, now: Date) -> some View {
+    private func cardView(for item: TunnelItem) -> some View {
         let suggestedFreePort: Int? = {
             guard !configStore.isReadOnly,
                   case let .failed(.localPortInUse(busyPort, _, _)) = item.state
@@ -319,7 +319,6 @@ struct MenuBarPopoverView: View {
         return TunnelPopoverCard(
             item: item,
             globalConfig: configStore.config.global,
-            now: now,
             isPopoverVisible: popoverState.isShown,
             isFocused: focusedTarget == .tunnel(item.id),
             externalCopyToken: copyTriggerID == item.id ? copyTriggerToken : 0,
@@ -602,6 +601,7 @@ private struct PopoverGroupHeaderRow: View {
 
     let section: TunnelGroupSection
     let isCollapsed: Bool
+    let isPopoverVisible: Bool
     let isFocused: Bool
     let canDisconnect: Bool
     let onToggleCollapse: () -> Void
@@ -651,7 +651,7 @@ private struct PopoverGroupHeaderRow: View {
             Text(verbatim: "\(section.activeOrPendingCount)/\(section.items.count)")
                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(countTextColor)
-                .numericRoll(value: section.activeOrPendingCount)
+                .numericRoll(value: section.activeOrPendingCount, isActive: isPopoverVisible)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1.5)
                 .recessedWellSurface(
@@ -702,7 +702,6 @@ private struct TunnelPopoverCard: View {
 
     let item: TunnelItem
     let globalConfig: GlobalConfig
-    let now: Date
     let isPopoverVisible: Bool
     let isFocused: Bool
     let externalCopyToken: UInt64
@@ -780,16 +779,9 @@ private struct TunnelPopoverCard: View {
                            item.config.isQualityProbeEnabled(global: globalConfig),
                            let quality = item.linkQuality
                         {
-                            LinkQualityChip(quality: quality)
+                            LinkQualityChip(quality: quality, isAnimated: isPopoverVisible)
                         }
-                        if let telemetry = TunnelStatusFormatter.liveTelemetry(for: item.state, now: now, localizer: localizer) {
-                            Text(verbatim: telemetry)
-                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(item.state.isPending ? StatusPalette.signalAmber : .secondary)
-                                .numericRoll(value: telemetry)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
+                        TunnelLiveTelemetryLabel(state: item.state, isPopoverVisible: isPopoverVisible)
                     }
 
                     HStack(spacing: 6) {
@@ -1092,9 +1084,48 @@ private struct TunnelPopoverCard: View {
     }
 }
 
+private struct TunnelLiveTelemetryLabel: View {
+    @Environment(Localizer.self) private var localizer
+    let state: TunnelRuntimeState
+    let isPopoverVisible: Bool
+
+    private var needsLiveClock: Bool {
+        switch state {
+        case .connected: true
+        case let .reconnecting(_, _, nextRetryAt, waitingForNetwork, _):
+            !waitingForNetwork && nextRetryAt != nil
+        case .disconnected, .connecting, .disconnecting, .failed:
+            false
+        }
+    }
+
+    var body: some View {
+        if needsLiveClock {
+            LiveTickView(isActive: isPopoverVisible) { now in
+                telemetryText(at: now)
+            }
+        } else {
+            telemetryText(at: .now)
+        }
+    }
+
+    @ViewBuilder
+    private func telemetryText(at now: Date) -> some View {
+        if let telemetry = TunnelStatusFormatter.liveTelemetry(for: state, now: now, localizer: localizer) {
+            Text(verbatim: telemetry)
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(state.isPending ? StatusPalette.signalAmber : .secondary)
+                .numericRoll(value: telemetry, isActive: isPopoverVisible)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
 private struct LinkQualityChip: View {
     @Environment(Localizer.self) private var localizer
     let quality: TunnelLinkQualitySnapshot
+    var isAnimated = true
 
     var body: some View {
         let roundedRTT = quality.latestRTTMilliseconds.map { Int($0.rounded()) }
@@ -1106,7 +1137,7 @@ private struct LinkQualityChip: View {
                 if let roundedRTT {
                     Text(verbatim: "\(roundedRTT) ms")
                         .foregroundStyle(Color.primary.opacity(0.84))
-                        .numericRoll(value: roundedRTT)
+                        .numericRoll(value: roundedRTT, isActive: isAnimated)
                 }
                 if quality.rollingPacketLossPercent >= 1.0 {
                     if roundedRTT != nil { Text(verbatim: "·").foregroundStyle(.tertiary) }

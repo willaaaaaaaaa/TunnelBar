@@ -8,7 +8,8 @@ final class StderrRingBuffer: Sendable {
     }
 
     private struct State {
-        var buffer: [UInt8]
+        let capacity: Int
+        var buffer: [UInt8] = []
         var writeCursor = 0
         var count = 0
         var totalBytesWritten: UInt64 = 0
@@ -17,7 +18,7 @@ final class StderrRingBuffer: Sendable {
         var eofWaiters: [UInt64: [UUID: CheckedContinuation<Void, Never>]] = [:]
 
         init(capacity: Int) {
-            self.buffer = [UInt8](repeating: 0, count: max(capacity, 1))
+            self.capacity = max(capacity, 1)
         }
     }
 
@@ -31,6 +32,7 @@ final class StderrRingBuffer: Sendable {
     }
 
     var totalBytesWritten: UInt64 { state.withLock { $0.totalBytesWritten } }
+    var allocatedByteCount: Int { state.withLock { $0.buffer.count } }
 
     func beginStream() -> StreamEpoch {
         state.withLock { s in
@@ -45,16 +47,38 @@ final class StderrRingBuffer: Sendable {
             data.withUnsafeBytes { rawBuffer in
                 guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }
                 let bytes = UnsafeBufferPointer(start: base, count: rawBuffer.count)
-                let cap = s.buffer.count
+                let cap = s.capacity
                 let incomingCount = bytes.count
                 s.totalBytesWritten &+= UInt64(incomingCount)
 
                 if incomingCount >= cap {
-                    s.buffer.replaceSubrange(0..<cap, with: bytes[(incomingCount - cap)..<incomingCount])
+                    let tail = bytes[(incomingCount - cap)..<incomingCount]
+                    if s.buffer.count == cap {
+                        s.buffer.replaceSubrange(0..<cap, with: tail)
+                    } else {
+                        s.buffer = Array(tail)
+                    }
                     s.writeCursor = 0
                     s.count = cap
                     return
                 }
+
+                if s.buffer.count < cap {
+                    let growRoom = cap - s.buffer.count
+                    if incomingCount <= growRoom {
+                        s.buffer.append(contentsOf: bytes)
+                        s.count = s.buffer.count
+                        s.writeCursor = s.count % cap
+                        return
+                    }
+                    s.buffer.append(contentsOf: bytes[0..<growRoom])
+                    let remaining = incomingCount - growRoom
+                    s.buffer.replaceSubrange(0..<remaining, with: bytes[growRoom..<incomingCount])
+                    s.writeCursor = remaining % cap
+                    s.count = cap
+                    return
+                }
+
                 let firstChunk = min(incomingCount, cap - s.writeCursor)
                 s.buffer.replaceSubrange(s.writeCursor..<(s.writeCursor + firstChunk), with: bytes[0..<firstChunk])
                 let remaining = incomingCount - firstChunk
@@ -71,6 +95,7 @@ final class StderrRingBuffer: Sendable {
 
     func clear() {
         state.withLock {
+            $0.buffer.removeAll(keepingCapacity: false)
             $0.writeCursor = 0
             $0.count = 0
         }
